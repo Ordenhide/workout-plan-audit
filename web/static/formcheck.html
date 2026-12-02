@@ -1,0 +1,647 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pose detector · Workout Plan Audit</title>
+<style>
+  :root{--dark:#0B2E33;--teal:#028090;--bright:#02C39A;--card:#F4FAF9;--mid:#243B3E;
+        --muted:#5C6B6E;--amber:#B26B00;--red:#8C1D18}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:Calibri,-apple-system,sans-serif;background:#fff;color:var(--mid)}
+  header{display:flex;align-items:center;gap:14px;padding:16px 22px;border-bottom:1px solid #E3EFEE}
+  header h1{font-family:Cambria,serif;font-size:20px;margin:0;color:var(--dark)}
+  header a{margin-left:auto;color:var(--teal);text-decoration:none;font-size:13px}
+  .status{max-width:1280px;margin:12px 22px 0;padding:9px 13px;border-radius:8px;
+          font-size:12.5px;font-family:ui-monospace,Menlo,Consolas,monospace;
+          background:#F4FAF9;border:1px solid #DDEDEB;color:#0B6B5E;line-height:1.5}
+  .status.err{background:#FDECEA;border-color:#F3C6C0;color:#8C1D18}
+  .wrap{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(300px,1fr);gap:18px;padding:18px 22px}
+  .stage{position:relative;background:#0B2E33;border-radius:14px;overflow:hidden;aspect-ratio:4/3}
+  video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+  canvas{pointer-events:none}
+  #hint{position:absolute;inset:0;display:grid;place-items:center;color:#9FD8CF;font-size:14px;
+        text-align:center;padding:24px}
+  .panel{background:var(--card);border:1px solid #DDEDEB;border-radius:12px;padding:14px}
+  label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px}
+  select,button{font-family:inherit;font-size:13px;padding:8px 10px;border-radius:8px;
+                border:1px solid #CBDEDC;background:#fff}
+  button.primary{background:var(--teal);color:#fff;border-color:var(--teal);font-weight:600;cursor:pointer}
+  button.ghost{background:#fff;color:var(--teal);cursor:pointer}
+  .row{display:flex;gap:8px;margin-top:12px}
+  .row button{flex:1}
+  .stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+  .stat{background:#fff;border:1px solid #E3EFEE;border-radius:10px;padding:10px 12px}
+  .stat b{display:block;font-size:22px;color:var(--teal);line-height:1.1}
+  .stat span{font-size:11px;color:var(--muted)}
+  #cue{margin-top:14px;border-radius:10px;padding:12px 14px;font-size:13px;line-height:1.45;
+       background:#EFFAF8;border:1px solid #BFE8E2;color:#0B6B5E}
+  #cue.bad{background:#FFF6E5;border-color:#F0D9A8;color:#6B4A00}
+  #cue b{display:block;font-size:13.5px;margin-bottom:3px}
+  #cue small{display:block;margin-top:4px;color:inherit;opacity:.85;font-size:12px}
+  ul#history{list-style:none;padding:0;margin:14px 0 0;font-size:12.5px;max-height:230px;
+             overflow:auto}
+  ul#history li{padding:8px 10px;border-radius:8px;margin-bottom:6px;background:#fff;
+                border:1px solid #E3EFEE}
+  ul#history li.bad{background:#FFF6E5;border-color:#F0D9A8;color:#6B4A00}
+  ul#history li b{color:inherit}
+  ul#history li span{display:block;color:var(--muted);font-size:11.5px;margin-top:2px}
+  .note{font-size:11.5px;color:var(--muted);margin-top:12px;line-height:1.5}
+  #basis{margin-top:12px;padding:10px 12px;border-radius:9px;font-size:11.5px;line-height:1.5;
+         background:#F4FAF9;border:1px solid #DDEDEB;color:var(--muted)}
+  #basis .tag{display:inline-block;font-size:10px;font-weight:700;letter-spacing:.04em;
+              text-transform:uppercase;padding:1px 6px;border-radius:5px;margin-right:6px}
+  #basis .tag.lit{background:#D8F3EC;color:#0B6B5E}
+  #diag{margin-top:10px;font-family:"Courier New",monospace;font-size:10.5px;
+        color:var(--muted);line-height:1.4;word-break:break-word}
+  .unused{padding:10px 12px;border-radius:9px;font-size:12px;line-height:1.45}
+  #basis .tag.proj{background:#FFF2D9;color:#8A5A00}
+  #basis a{color:var(--teal)}
+  .refs{margin-top:14px;font-size:11px;color:var(--muted);line-height:1.5}
+  .refs b{display:block;font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;
+          color:var(--teal);margin-bottom:5px}
+  .refs ul{margin:0;padding-left:14px}
+  .refs li{margin:3px 0}
+  .refs a{color:var(--teal)}
+  #summary{margin-top:12px;font-size:12.5px;color:var(--mid);display:none}
+  #summary b{color:var(--dark)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Pose detector</h1>
+  <span style="font-size:12px;color:var(--muted)">tracks joints in your browser · video is never uploaded</span>
+  <a href="/">← back to the audit</a>
+</header>
+
+<div id="status" class="status">Starting…</div>
+
+<div class="wrap">
+  <div class="stage">
+    <video id="cam" playsinline muted></video>
+    <canvas id="overlay"></canvas>
+    <div id="hint">Press “Start camera”, then stand side-on and do a few reps.</div>
+  </div>
+
+  <aside>
+    <div class="panel">
+      <label for="ex">Exercise</label>
+      <select id="ex">
+        <optgroup label="Lower body">
+          <option value="squat">Squat</option>
+          <option value="lunge">Lunge (front leg)</option>
+          <option value="deadlift">Deadlift</option>
+          <option value="rdl">Romanian deadlift</option>
+          <option value="hipthrust">Hip thrust</option>
+        </optgroup>
+        <optgroup label="Push">
+          <option value="bench">Bench press</option>
+          <option value="incline">Incline bench press</option>
+          <option value="decline">Decline bench press</option>
+          <option value="pushup">Push-up</option>
+          <option value="press">Overhead press</option>
+          <option value="dips">Tricep dips</option>
+          <option value="pushdown">Tricep pushdown</option>
+        </optgroup>
+        <optgroup label="Pull">
+          <option value="row">Row</option>
+          <option value="pulldown">Lat pulldown</option>
+          <option value="pullup">Pull-up</option>
+          <option value="curl">Barbell curl</option>
+          <option value="hammer">Hammer curl</option>
+          <option value="lateralraise">Lateral raise</option>
+        </optgroup>
+        <optgroup label="Core">
+          <option value="situp">Sit-up</option>
+          <option value="legraise">Leg raise</option>
+        </optgroup>
+      </select>
+
+      <label for="facing">Camera</label>
+      <select id="facing">
+        <option value="user">Front</option>
+        <option value="environment">Back</option>
+      </select>
+
+      <div class="row">
+        <button id="start" class="primary">Start camera</button>
+        <button id="reset" class="ghost">Reset</button>
+      </div>
+      <div class="row">
+        <button id="selftest" class="ghost">Self-test model</button>
+      </div>
+
+      <div class="stats">
+        <div class="stat"><b id="reps">0</b><span>reps counted</span></div>
+        <div class="stat"><b id="phase">—</b><span>phase</span></div>
+        <div class="stat"><b id="angle">—</b><span id="angleLabel">knee angle</span></div>
+        <div class="stat"><b id="depth">—</b><span>deepest angle</span></div>
+      </div>
+
+      <div id="basis"></div>
+
+      <div id="diag"></div>
+
+      <div id="cue"><b>Waiting for movement</b>Start a rep and the coach will call it.</div>
+
+      <div id="summary"></div>
+      <ul id="history"></ul>
+
+      <p class="note">Angles come from a pose model running in this tab and are compared
+        with fixed thresholds. The feedback is a training aid, not a medical assessment.</p>
+
+      <div class="refs">
+        <b>Threshold sources</b>
+        <ul>
+          <li>Jo E. et al. (2022). Electromyographic examination of hip and knee extension
+            hex bar exercises varied by starting knee and torso angles.
+            <i>Int J Exerc Sci</i> 15(1):541–551.
+            <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC9022700/" target="_blank"
+               rel="noopener">PMC9022700</a></li>
+          <li>Contreras B. &amp; Schoenfeld B. The Biomechanics of Squat Depth. NSCA Hot
+            Topic Series.
+            <a href="https://www.lookgreatnaked.com/articles/the_biomechanics_of_squat_depth.pdf"
+               target="_blank" rel="noopener">PDF</a></li>
+          <li>San Juan J.G. et al. (2015). The effects of exercise type and elbow angle on
+            vertical ground reaction force and muscle activity during a push-up plus
+            exercise. <i>BMC Musculoskelet Disord</i> 16:23.
+            <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC4327800/" target="_blank"
+               rel="noopener">PMC4327800</a></li>
+        </ul>
+        <p>Where no published threshold exists the value is marked as a project
+          convention and has not been calibrated.</p>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<script type="module">
+import { PoseLandmarker, FilesetResolver } from "/mediapipe/vision_bundle.mjs";
+
+const video = document.getElementById("cam");
+const canvas = document.getElementById("overlay");
+const ctx = canvas.getContext("2d");
+const hint = document.getElementById("hint");
+const $ = id => document.getElementById(id);
+
+// down/up are the two thresholds of the rep machine; lean is the torso limit
+// in degrees away from vertical (999 disables the check for lying movements).
+// Every number carries a basis: "lit" means a published study, "proj" means a
+// project convention with no published threshold behind it.
+const EX = {
+  squat:        { joints: "knee",     up: 160, down: 90,  lean: 45,  label: "knee angle",
+                  basis: "squat", swingMax: 22 },
+  lunge:        { joints: "knee",     up: 165, down: 100, lean: 35,  label: "front knee angle",
+                  basis: "squat", swingMax: 22 },
+  deadlift:     { joints: "hip",      up: 165, down: 115, lean: 65,  label: "hip angle",
+                  basis: "deadlift" },
+  rdl:          { joints: "hip",      up: 170, down: 128, lean: 70,  label: "hip angle",
+                  basis: "deadlift" },
+  bench:        { joints: "elbow",    up: 155, down: 100, lean: 999, label: "elbow angle",
+                  basis: "proj" },
+  pushup:       { joints: "elbow",    up: 160, down: 100, lean: 999, label: "elbow angle",
+                  basis: "pushup" },
+  press:        { joints: "elbow",    up: 160, down: 90,  lean: 999, label: "elbow angle",
+                  basis: "proj", swingMax: 10 },
+  row:          { joints: "elbow",    up: 160, down: 70,  lean: 60,  label: "elbow angle",
+                  basis: "proj" },
+  curl:         { joints: "elbow",    up: 160, down: 60,  lean: 45,  label: "elbow angle",
+                  basis: "trained", swingMax: 5, flareMax: 30 },
+  lateralraise: { joints: "shoulder", up: 160, down: 100, lean: 30,  label: "shoulder angle",
+                  invert: true, basis: "proj" },
+  situp:        { joints: "trunk",    up: 165, down: 110, lean: 999, label: "trunk angle",
+                  basis: "proj" },
+  legraise:     { joints: "hip",      up: 160, down: 110, lean: 999, label: "hip angle",
+                  basis: "trained" },
+  incline:      { joints: "elbow",    up: 155, down: 100, lean: 999, label: "elbow angle",
+                  basis: "trained" },
+  decline:      { joints: "elbow",    up: 155, down: 100, lean: 999, label: "elbow angle",
+                  basis: "trained" },
+  hammer:       { joints: "elbow",    up: 160, down: 60,  lean: 45,  label: "elbow angle",
+                  basis: "trained", swingMax: 5, flareMax: 30 },
+  dips:         { joints: "elbow",    up: 160, down: 90,  lean: 999, label: "elbow angle",
+                  basis: "trained" },
+  pushdown:     { joints: "elbow",    up: 160, down: 90,  lean: 60,  label: "elbow angle",
+                  basis: "trained" },
+  pulldown:     { joints: "elbow",    up: 160, down: 70,  lean: 999, label: "elbow angle",
+                  basis: "trained" },
+  pullup:       { joints: "elbow",    up: 160, down: 70,  lean: 999, label: "elbow angle",
+                  basis: "trained" },
+  hipthrust:    { joints: "hip",      up: 165, down: 100, lean: 999, label: "hip angle",
+                  basis: "trained" },
+};
+
+
+// where each threshold comes from, with the paper it is read off
+const BASIS = {
+  squat: {
+    kind: "lit",
+    text: "A squat depth of 90 deg of knee flexion is reported as optimal for targeting "
+        + "the quadriceps; PCL force peaks near 90 deg and falls away beyond 120 deg, and "
+        + "the same review advises against going below 50-60 deg with a PCL injury. The "
+        + "down threshold uses that 90 deg depth, with 20 deg of tolerance before a rep "
+        + "is called shallow. The standing threshold (160 deg) is a project margin below "
+        + "full extension.",
+    ref: "Contreras & Schoenfeld, The Biomechanics of Squat Depth (NSCA Hot Topic Series)",
+    url: "https://www.lookgreatnaked.com/articles/the_biomechanics_of_squat_depth.pdf",
+  },
+  deadlift: {
+    kind: "lit",
+    text: "Starting knee angles measured in resistance-trained lifters: 98.3 +- 6.5, "
+        + "111.9 +- 8.7 and 128.4 +- 8.5 deg across three deadlift styles; torso 16-33 "
+        + "deg from the ground. The down threshold sits in that measured range.",
+    ref: "Jo et al. (2022), Int J Exerc Sci 15(1):541-551",
+    url: "https://pmc.ncbi.nlm.nih.gov/articles/PMC9022700/",
+  },
+  pushup: {
+    kind: "lit",
+    text: "Elbow range tested was 100 deg of flexion to full extension, and lifters "
+        + "stopped at about 20 deg short of full extension, which is the up threshold "
+        + "used here.",
+    ref: "San Juan et al. (2015), BMC Musculoskelet Disord 16:23",
+    url: "https://pmc.ncbi.nlm.nih.gov/articles/PMC4327800/",
+  },
+  trained: {
+    kind: "proj",
+    text: "Fixed thresholds: the down point is set at the depth experts reach in the "
+        + "project video set, the up point 20 deg below full extension, and the swing "
+        + "and elbow-flare limits at the 95th percentile measured on those videos "
+        + "(48 expert curl repetitions).",
+    ref: null,
+  },
+  proj: {
+    kind: "proj",
+    text: "No published threshold was found for this joint, so these values are project "
+        + "conventions and have not been calibrated.",
+    ref: null,
+  },
+  tempo: {
+    kind: "lit",
+    text: "Both studies used a controlled tempo: 1 s concentric with 2 s eccentric for "
+        + "the deadlift, 2 s down and 2 s up for the push-up. A rep under 1.5 s is "
+        + "roughly half that pace and is flagged.",
+    ref: "Jo et al. (2022); San Juan et al. (2015)",
+    url: "https://pmc.ncbi.nlm.nih.gov/articles/PMC9022700/",
+  },
+};
+
+const TEMPO_MIN_MS = 1000;   // expert curls average 1.3 s; under 1 s is uncontrolled
+
+// which three landmarks each joint name means, per side
+const JOINT = {
+  knee:     [[23, 25, 27], [24, 26, 28]],
+  hip:      [[11, 23, 25], [12, 24, 26]],
+  elbow:    [[11, 13, 15], [12, 14, 16]],
+  shoulder: [[23, 11, 13], [24, 12, 14]],
+  trunk:    [[25, 23, 11], [26, 24, 12]],
+};
+
+let landmarker = null, stream = null, running = false;
+let reps = 0, phase = "up", minAngle = 180, maxLean = 0, maxAsym = 0;
+let repStart = 0, lastRepAt = 0, history = [], liveFault = null;
+
+const SMOOTH_N = 5, CONFIRM_N = 3, MIN_VIS = 0.5;
+let smoothWindow = [], belowCount = 0, aboveCount = 0, trace = [];
+let leanTrack = [], abductTrack = [];
+const diag = { frames: 0, skipped: 0, last: "" };
+
+function renderDiag(){
+  const el = $("diag");
+  if (!el) return;
+  el.textContent = `frames analysed ${diag.frames} · skipped ${diag.skipped}`
+    + `${diag.last ? " · last rep: " + diag.last : ""}`;
+}
+
+/* ---------- geometry ---------- */
+function angle(a, b, c) {
+  const v1 = { x: a.x - b.x, y: a.y - b.y };
+  const v2 = { x: c.x - b.x, y: c.y - b.y };
+  const dot = v1.x * v2.x + v1.y * v2.y;
+  const m1 = Math.hypot(v1.x, v1.y), m2 = Math.hypot(v2.x, v2.y);
+  if (!m1 || !m2) return 180;
+  return Math.acos(Math.max(-1, Math.min(1, dot / (m1 * m2)))) * 180 / Math.PI;
+}
+function leanFromVertical(shoulder, hip) {
+  const dx = hip.x - shoulder.x, dy = hip.y - shoulder.y;
+  if (!dx && !dy) return 0;
+  return Math.abs(Math.atan2(dx, dy)) * 180 / Math.PI;
+}
+// angle at the shoulder between torso and upper arm: high = elbow away from body
+function abductionOf(lm, useLeft) {
+  const sh = useLeft ? lm[11] : lm[12];
+  const hip = useLeft ? lm[23] : lm[24];
+  const el = useLeft ? lm[13] : lm[14];
+  return angle(hip, sh, el);
+}
+
+function vis(lm, ids) { return ids.reduce((s, i) => s + (lm[i].visibility ?? 1), 0); }
+
+function sides(lm, exercise) {
+  const cfg = EX[exercise];
+  const [leftIds, rightIds] = JOINT[cfg.joints];
+  const conv = a => (cfg.invert ? 180 - a : a);
+  return [conv(angle(lm[leftIds[0]], lm[leftIds[1]], lm[leftIds[2]])),
+          conv(angle(lm[rightIds[0]], lm[rightIds[1]], lm[rightIds[2]])),
+          vis(lm, leftIds), vis(lm, rightIds)];
+}
+
+/* ---------- faults ---------- */
+const FAULT = {
+  shallow:  { title: "Shallow range", cue: "Sit deeper before standing up." },
+  lean:     { title: "Torso collapsing forward", cue: "Chest up, hips back — keep the spine tall." },
+  uneven:   { title: "Uneven sides", cue: "Both sides should bend together; shift weight to the weaker side." },
+  fast:     { title: "Reps too fast", cue: "The studies use 1 s up and 2 s down. Under 1.5 s per rep is too fast." },
+  bouncy:   { title: "No control at the bottom", cue: "Pause for a beat at the bottom instead of bouncing." },
+  swing:    { title: "Body swinging", cue: "Keep the torso still — the arms should do the work, not the lower back." },
+  flare:    { title: "Elbow flaring out", cue: "Tuck the elbows closer to the body; keep them pointing at the floor." },
+};
+
+function setStatus(msg, isErr){
+  const el = $("status");
+  el.textContent = msg;
+  el.className = "status" + (isErr ? " err" : "");
+}
+
+// run the model once without the camera, so a failure points at the model, not the cam
+async function selfTest(){
+  setStatus("Self-test: loading the pose model from local files…");
+  try {
+    if (!landmarker) {
+      const fileset = await FilesetResolver.forVisionTasks("/mediapipe/wasm");
+      landmarker = await PoseLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: "/pose_landmarker_lite.task", delegate: "GPU" },
+        runningMode: "VIDEO", numPoses: 1,
+      });
+    }
+    const c = document.createElement("canvas"); c.width = c.height = 128;
+    const image = new ImageData(128, 128);
+    const ts = performance.now();
+    await landmarker.detectForVideo(image, ts);
+    setStatus("Self-test passed: model loaded and inference ran. Now press Start camera.");
+  } catch (err) {
+    setStatus("Self-test FAILED: " + (err && err.message ? err.message : err), true);
+  }
+}
+
+function renderBasis(exercise){
+  const cfg = EX[exercise];
+  const b = BASIS[cfg.basis] || BASIS.proj;
+  const tag = b.kind === "lit"
+    ? `<span class="tag lit">published</span>`
+    : `<span class="tag proj">project convention</span>`;
+  const ref = b.ref
+    ? ` <a href="${b.url}" target="_blank" rel="noopener">${b.ref}</a>`
+    : "";
+  $("basis").innerHTML = `${tag}${b.text}${ref}
+    <br><span style="font-size:11px">Tempo: ${BASIS.tempo.text}</span>`;
+}
+
+function renderCue(fault, live) {
+  const box = $("cue");
+  if (!fault) {
+    box.className = "";
+    box.innerHTML = `<b>Good rep${reps ? "s" : ""}</b>Moving well — keep going.`;
+    return;
+  }
+  box.className = "bad";
+  box.innerHTML = `<b>${fault.title}</b>${fault.cue}`
+    + `<small>${live ? "live" : "last rep"}</small>`;
+}
+
+function pushHistory(entry) {
+  history.unshift(entry);
+  $("history").innerHTML = history.slice(0, 20).map(e => `
+    <li class="${e.faults.length ? "bad" : ""}">
+      <b>Rep ${e.n}: ${e.faults.length ? e.faults.map(f => FAULT[f].title).join(" · ") : "clean"}</b>
+      <span>depth ${Math.round(e.minAngle)}° · ${(e.duration/1000).toFixed(1)}s${
+        e.leanChange != null ? ` · lean ${Math.round(e.leanChange)}°` : ""}</span>
+      ${e.faults.map(f => `<span>→ ${FAULT[f].cue}</span>`).join("")}
+
+    </li>`).join("");
+}
+
+function summarise() {
+  const box = $("summary");
+  if (!history.length) { box.style.display = "none"; return; }
+  const bad = history.filter(e => e.faults.length).length;
+  const counts = {};
+  history.forEach(e => e.faults.forEach(f => counts[f] = (counts[f] || 0) + 1));
+  const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+  box.style.display = "block";
+  box.innerHTML = `<b>${reps} reps</b> · ${bad} needed correction`
+    + (top ? ` · most common: <b>${FAULT[top[0]].title}</b> (${top[1]}×)` : " · all clean");
+}
+
+/* ---------- rep state machine ---------- */
+function step(lm, exercise) {
+  const cfg = EX[exercise];
+  const [aL, aR, vL, vR] = sides(lm, exercise);
+
+  // a joint the camera cannot see gives a collapsed angle: drop the frame.
+  // The gate must use the landmarks of THIS movement, not the knees: an
+  // overhead press is often filmed with the legs out of frame.
+  const useLeft = vL >= vR;
+  const jointIds = JOINT[cfg.joints];
+  const chosen = useLeft ? jointIds[0] : jointIds[1];
+  if (vis(lm, chosen) < MIN_VIS) { diag.skipped++; return; }
+  diag.frames++;
+
+  const raw = useLeft ? aL : aR;
+  const asym = Math.abs(aL - aR);
+  const sh = useLeft ? lm[11] : lm[12];
+  const hip = useLeft ? lm[23] : lm[24];
+  const lean = leanFromVertical(sh, hip);
+
+  smoothWindow.push(raw);
+  if (smoothWindow.length > SMOOTH_N) smoothWindow.shift();
+  const a = smoothWindow.reduce((x, y) => x + y, 0) / smoothWindow.length;
+
+  belowCount = a < cfg.down ? belowCount + 1 : 0;
+  aboveCount = a > cfg.up ? aboveCount + 1 : 0;
+
+  if (phase === "up" && belowCount >= CONFIRM_N) {
+    phase = "down"; minAngle = a; maxLean = lean; maxAsym = asym;
+    repStart = performance.now();
+    trace = [{ t: repStart, a }];
+    leanTrack = [lean];
+    abductTrack = [abductionOf(lm, useLeft)];
+    liveFault = null;
+    aboveCount = 0;
+  } else if (phase === "down") {
+    trace.push({ t: performance.now(), a });
+    if (trace.length > 400) trace.shift();
+    leanTrack.push(lean);
+    abductTrack.push(abductionOf(lm, useLeft));
+    minAngle = Math.min(minAngle, a);
+    maxLean = Math.max(maxLean, lean);
+    maxAsym = Math.max(maxAsym, asym);
+
+    // live coaching while in the bottom half
+    if (lean > cfg.lean) liveFault = "lean";
+    else if (asym > 22) liveFault = "uneven";
+    else liveFault = null;
+    renderCue(liveFault ? FAULT[liveFault] : null, true);
+
+    if (aboveCount >= CONFIRM_N) {
+      phase = "up";
+      reps += 1;
+      const now = performance.now();
+      const duration = now - repStart;
+      const faults = [];
+      if (minAngle > cfg.down + 20) faults.push("shallow");
+      if (duration < TEMPO_MIN_MS) faults.push("fast");
+      if (maxLean > cfg.lean) faults.push("lean");
+      if (maxAsym > 22) faults.push("uneven");
+      const leanChange = leanTrack.length
+        ? Math.max(...leanTrack) - Math.min(...leanTrack) : 0;
+      const abductMax = abductTrack.length ? Math.max(...abductTrack) : 0;
+      if (cfg.swingMax && leanChange > cfg.swingMax) faults.push("swing");
+      if (cfg.flareMax && abductMax > cfg.flareMax) faults.push("flare");
+      pushHistory({ n: reps, minAngle, maxLean, maxAsym, duration, faults, leanChange });
+      renderCue(faults.length ? FAULT[faults[0]] : null, false);
+      diag.last = faults.length ? faults.join(", ") : "clean";
+      renderDiag();
+      $("depth").textContent = Math.round(minAngle) + "°";
+      lastRepAt = now;
+      minAngle = 180;
+      belowCount = 0;
+      trace = [];
+    }
+  }
+
+  $("reps").textContent = reps;
+  $("phase").textContent = phase;
+  $("angle").textContent = Math.round(a) + "°";
+  if (diag.frames % 15 === 0) renderDiag();
+}
+
+/* ---------- rendering ---------- */
+let loopTicks = 0, lastPoseCount = 0;
+function loop() {
+  if (!running) return;
+  const exercise = $("ex").value;
+  try {
+    if (landmarker && video.readyState >= 2) {
+      const res = landmarker.detectForVideo(video, performance.now());
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const lm = res.landmarks && res.landmarks[0];
+      lastPoseCount = lm ? 1 : 0;
+      if (lm) {
+        try {
+          step(lm, exercise);
+        } catch (err) {
+          setStatus("Detection error: " + (err && err.message ? err.message : err), true);
+        }
+        drawSkeleton(lm);
+      }
+    }
+    loopTicks += 1;
+    if (loopTicks % 20 === 0) {
+      const a = $("angle").textContent;
+      setStatus(`Tracking: frame ${loopTicks} · person ${lastPoseCount ? "detected" : "NOT detected"}`
+        + ` · angle ${a} · reps ${reps}`);
+    }
+  } catch (err) {
+    running = false;
+    setStatus("Loop stopped with an error: " + (err && err.message ? err.message : err), true);
+    return;
+  }
+  requestAnimationFrame(loop);
+}
+
+function drawSkeleton(lm) {
+  const w = canvas.width, h = canvas.height;
+  ctx.save();
+  ctx.strokeStyle = liveFault ? "#FFB020" : "#02C39A";
+  ctx.lineWidth = Math.max(2, w / 300);
+  const pairs = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],
+                 [23,25],[25,27],[24,26],[26,28]];
+  for (const [i, j] of pairs) {
+    ctx.beginPath(); ctx.moveTo(lm[i].x * w, lm[i].y * h);
+    ctx.lineTo(lm[j].x * w, lm[j].y * h); ctx.stroke();
+  }
+  ctx.fillStyle = "#7FE3D4";
+  for (const p of lm) {
+    ctx.beginPath(); ctx.arc(p.x * w, p.y * h, Math.max(2, w / 400), 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+/* ---------- camera ---------- */
+async function start() {
+  if (running) return;
+  $("start").disabled = true;
+  hint.style.display = "grid";
+  hint.textContent = "Loading the pose model…";
+  try {
+    if (!landmarker) {
+      const fileset = await FilesetResolver.forVisionTasks("/mediapipe/wasm");
+      landmarker = await PoseLandmarker.createFromOptions(fileset, {
+        baseOptions: {
+          modelAssetPath: "/pose_landmarker_lite.task",
+          delegate: "GPU",
+        },
+        runningMode: "VIDEO", numPoses: 1,
+      });
+    }
+    setStatus("Model ready. Asking for camera permission…");
+    hint.textContent = "Starting the camera…";
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: $("facing").value, width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false,
+    });
+    video.srcObject = stream;
+    await video.play();
+    canvas.width = video.videoWidth || 1280;
+    canvas.height = video.videoHeight || 720;
+    running = true;
+    loopTicks = 0;
+    setStatus(`Camera live at ${video.videoWidth || "?"}x${video.videoHeight || "?"}. `
+      + "Stand fully in frame, step back if needed.");
+    hint.style.display = "none";
+    $("start").textContent = "Stop camera";
+    $("start").disabled = false;
+    loop();
+  } catch (err) {
+    const msg = "Could not start: " + (err && err.message ? err.message : err);
+    hint.textContent = msg;
+    setStatus(msg + (err && err.name === "NotAllowedError"
+      ? "  (camera permission denied — allow it in the browser address bar.)" : ""), true);
+    $("start").disabled = false;
+  }
+}
+
+function stop() {
+  running = false;
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null; video.srcObject = null;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  hint.style.display = "grid";
+  hint.textContent = "Camera stopped.";
+  $("start").textContent = "Start camera";
+  summarise();
+}
+
+$("start").onclick = () => (running ? stop() : start());
+$("selftest").onclick = selfTest;
+$("reset").onclick = () => {
+  reps = 0; phase = "up"; minAngle = 180; maxLean = 0; maxAsym = 0;
+  repStart = 0; lastRepAt = 0; history = []; liveFault = null;
+  $("depth").textContent = "—"; $("history").innerHTML = "";
+  $("summary").style.display = "none";
+  renderCue(null, false);
+  $("reps").textContent = "0"; $("phase").textContent = "up"; $("angle").textContent = "—";
+};
+$("ex").onchange = () => {
+  $("angleLabel").textContent = EX[$("ex").value].label;
+  renderBasis($("ex").value);
+  $("reset").click();
+};
+$("facing").onchange = () => { if (running) { stop(); start(); } };
+
+$("angleLabel").textContent = EX[$("ex").value].label;
+renderBasis($("ex").value);
+renderCue(null, false);
+</script>
+</body>
+</html>

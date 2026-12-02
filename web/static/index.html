@@ -1,0 +1,985 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workout Plan Audit · Guideline Audit</title>
+<style>
+  :root{--ink:#0B2E33;--teal:#028090;--teal2:#00A896;--bright:#02C39A;--card:#F4FAF9;
+        --muted:#5C6B6E;--line:#E3EDED;--bg:#F7FAFA;--high:#B3261E;--med:#B26B00;--low:#5C6B6E}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px}
+  header{background:var(--ink);color:#fff;padding:16px 26px;display:flex;align-items:center;
+         gap:18px;flex-wrap:wrap}
+  header h1{font-family:Cambria,Georgia,serif;font-size:19px;margin:0}
+  header .sub{color:#9FB8BB;font-size:12.5px}
+  header .spacer{flex:1}
+  select,button,textarea,input{font-family:inherit;font-size:13px}
+  header select{background:#0F3A40;color:#E7F3F2;border:1px solid #1D5560;border-radius:8px;padding:7px 10px}
+  .dot{width:8px;height:8px;border-radius:50%;background:#02C39A;display:inline-block;margin-right:6px}
+  .dot.bad{background:var(--high)}
+  main{display:grid;grid-template-columns:minmax(380px,1fr) minmax(420px,1.12fr);gap:20px;
+       padding:20px 26px 60px;align-items:start}
+  @media (max-width:1000px){main{grid-template-columns:1fr}}
+  .panel{background:#fff;border-radius:14px;padding:18px 20px;box-shadow:0 1px 3px rgba(11,46,51,.09)}
+  .panel h2{font-size:12.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--teal);
+            margin:0;font-weight:700}
+  .tabs{display:flex;gap:6px;margin:10px 0 14px;background:#EEF6F6;padding:4px;border-radius:10px}
+  .tabs button{flex:1;background:transparent;color:var(--muted);border:0;border-radius:7px;
+               padding:8px 0;font-weight:600;cursor:pointer}
+  .tabs button.on{background:#fff;color:var(--teal);box-shadow:0 1px 2px rgba(11,46,51,.12)}
+  fieldset{border:0;padding:0;margin:0 0 14px}
+  legend{font-size:12px;font-weight:700;color:var(--teal);letter-spacing:.04em;padding:0;margin-bottom:8px}
+  .q{margin-bottom:11px}
+  .q>span{display:block;font-size:13px;color:#25454a;margin-bottom:5px}
+  .q>span em{font-style:normal;color:var(--muted);font-size:11.5px}
+  input[type=number],input[type=text],select{width:100%;padding:9px 11px;border:1px solid var(--line);
+       border-radius:9px;background:#FCFEFE;color:var(--ink)}
+  input:focus,select:focus{outline:2px solid #BFE3E6;border-color:var(--teal2)}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .three{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+  .chips{display:flex;flex-wrap:wrap;gap:7px}
+  .chip{position:relative}
+  .chip input{position:absolute;opacity:0;pointer-events:none}
+  .chip span{display:inline-block;padding:7px 12px;border:1px solid var(--line);border-radius:999px;
+             background:#FCFEFE;cursor:pointer;font-size:12.5px;color:#2c4f54;user-select:none}
+  .chip input:checked+span{background:var(--teal);border-color:var(--teal);color:#fff;font-weight:600}
+  .chip input:focus-visible+span{outline:2px solid #BFE3E6}
+  .bad{outline:2px solid #F3B7B2!important;border-color:#D93A2B!important}
+  .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;align-items:center}
+  button{border:1px solid transparent;border-radius:9px;padding:9px 15px;cursor:pointer;font-weight:600;
+         transition:filter .12s}
+  button:hover:not(:disabled){filter:brightness(1.07)}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  .primary{background:var(--teal);color:#fff}
+  .ghost{background:#fff;color:var(--teal);border-color:#CFE6E6}
+  .tiny{padding:6px 11px;font-size:12px}
+  details{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
+  summary{cursor:pointer;color:var(--teal);font-size:12.5px;font-weight:600}
+  pre{background:var(--ink);color:#D9F2EF;padding:12px;border-radius:10px;overflow:auto;
+      font-size:12px;line-height:1.5;max-height:230px;margin:10px 0 0}
+  .hint{color:var(--muted);font-size:12px;line-height:1.55;margin-top:10px}
+  textarea{width:100%;height:300px;border:1px solid var(--line);border-radius:10px;padding:12px;
+           font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;line-height:1.5;
+           resize:vertical;background:#FCFEFE;color:#123}
+  .err{background:#FDECEA;border:1px solid #F5C6C2;color:#8C1D18;border-radius:9px;padding:10px 12px;
+       margin-top:12px;font-size:12.5px;white-space:pre-wrap;display:none}
+  .prog{display:none;margin-top:12px}
+  .prog .bar{height:6px;background:#E7F3F2;border-radius:99px;overflow:hidden}
+  .prog .fill{height:100%;width:0;background:var(--bright);transition:width .4s}
+  .prog .txt{color:var(--muted);font-size:12px;margin-top:6px}
+  .queue{display:flex;flex-wrap:wrap;gap:7px;margin-top:10px}
+  .qitem{display:flex;align-items:center;gap:7px;background:#EEF6F6;border-radius:999px;
+         padding:5px 6px 5px 12px;font-size:12.5px}
+  .qitem button{border:0;background:transparent;color:var(--muted);padding:0 6px;font-size:15px;line-height:1}
+  .qitem button:hover{color:var(--high)}
+  .result{background:#fff;border-radius:14px;padding:18px 20px;margin-bottom:18px;
+          box-shadow:0 1px 3px rgba(11,46,51,.09)}
+  .rhead{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+  .rhead .pid{font-family:Cambria,Georgia,serif;font-size:17px;font-weight:700}
+  .badge{padding:4px 12px;border-radius:999px;color:#fff;font-size:11.5px;font-weight:700;letter-spacing:.06em}
+  .badge.pass{background:var(--teal)}
+  .badge.fail{background:var(--high)}
+  .badge.warn{background:#B26B00}
+  .rounds{margin:0 0 14px;padding:12px 14px;background:#F4FAF9;border-radius:10px}
+  .rounds .rhead2{margin:0 0 8px;font-size:13px;color:#25454a}
+  .rounds table{margin:0}
+  .whyr td{background:#fff;border-bottom:1px solid #F0F5F5;padding:6px 10px 12px}
+  .whyt{color:var(--muted);font-size:11.5px;text-transform:uppercase;letter-spacing:.05em}
+  .whyr ul{margin:6px 0 0;padding-left:16px;color:#2c4f54;font-size:12.5px;line-height:1.7}
+  .whyr .sev{font-size:10.5px;text-transform:uppercase;color:#B26B00;letter-spacing:.05em}
+  .whyr .cnt{color:var(--muted)}
+  .whyr .basis{color:var(--muted);font-size:11.5px}
+  .verdict-note{color:var(--muted);font-size:11.5px;line-height:1.5;margin:-6px 0 12px}
+  .rhead .meta{color:var(--muted);font-size:12px;margin-left:auto;text-align:right;line-height:1.5}
+  .tiles{display:flex;gap:22px;flex-wrap:wrap;padding:12px 0 16px;border-top:1px solid var(--line)}
+  .tile b{display:block;font-size:19px;font-family:Cambria,Georgia,serif}
+  .tile span{color:var(--muted);font-size:11.5px}
+  table{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px}
+  th{text-align:left;color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.05em;
+     padding:7px 8px;border-bottom:1px solid var(--line);font-weight:600}
+  td{padding:7px 8px;border-bottom:1px solid #F3F8F8;vertical-align:top}
+  td.d{font-weight:700;width:58px}
+  .rest{color:#9FB8BB;font-style:italic}
+  .vid{color:var(--teal);background:none;border:none;cursor:pointer;font-size:13px;
+       margin-left:4px;padding:0;vertical-align:middle}
+  .vid:hover{color:var(--bright)}
+  .vidframe{width:300px;height:169px;border:0;border-radius:8px;margin:4px 0;
+            display:block}
+  .advice{margin:14px 0;padding:12px 14px;background:#EFFAF8;border:1px solid #BFE8E2;
+          border-radius:10px}
+  .advhead{font-weight:700;color:var(--teal);font-size:13px;margin-bottom:6px;
+           letter-spacing:.02em}
+  .advice ul{margin:0;padding-left:18px}
+  .advice li{margin:3px 0;font-size:12.5px;color:var(--mid);line-height:1.5}
+  .notes{margin-top:14px;padding:12px 14px;background:var(--card);border:1px solid #E3EFEE;
+         border-radius:10px;font-size:12px;color:var(--muted)}
+  .notes .ntitle{font-size:11px;text-transform:uppercase;letter-spacing:.05em;
+                 color:var(--teal);margin-bottom:6px}
+  .notes ul{margin:0;padding-left:16px;line-height:1.55}
+  .notes li{margin:2px 0}
+  .notes b{color:var(--mid)}
+  .notes .tier{display:inline-block;font-size:9.5px;font-weight:700;letter-spacing:.04em;
+               text-transform:uppercase;padding:1px 5px;border-radius:4px;margin-right:4px}
+  .notes .tier.guideline{background:#FFF2D9;color:#8A5A00}
+  .notes .tier.note{background:#E9F1F0;color:#5C6B6E}
+  .fcount{float:right;font-size:10.5px;color:var(--muted);font-weight:400;
+          text-transform:uppercase;letter-spacing:.04em}
+  ul.fd{margin:6px 0 0;padding-left:18px;font-size:12.5px;line-height:1.55}
+  ul.fd li{margin:2px 0}
+  ul.fd em{font-style:normal;color:var(--teal);font-size:11.5px}
+  ul.fd li.more{color:var(--muted);font-size:11.5px;list-style:none;margin-left:-14px}
+  .plantabs{display:flex;align-items:center;gap:8px;margin:14px 0 8px}
+  .dsub{color:var(--muted);font-size:10.5px;font-weight:400}
+  .pdiff{list-style:none;margin:0 0 10px;padding:10px 12px;background:#EFFAF8;
+         border:1px solid #BFE8E2;border-radius:8px;font-size:12px;color:#0B6B5E}
+  .pdiff b{display:block;margin-bottom:4px;color:var(--teal)}
+  .pdiff li{padding:1px 0}
+  .ptab{background:#fff;border:1px solid #CBDEDC;border-radius:999px;padding:5px 12px;
+        font-size:12px;color:var(--mid);cursor:pointer;font-family:inherit}
+  .ptab.on{background:var(--teal);border-color:var(--teal);color:#fff;font-weight:600}
+  .pnote{color:var(--muted);font-size:11.5px}
+  .vidwrap{display:block;margin:4px 0}
+  .vidcap{color:var(--muted);font-size:14px;margin-bottom:6px;line-height:1.45}
+  .flag{border-left:3px solid #ddd;padding:9px 0 9px 14px;margin:12px 0}
+  .flag.safety{border-color:var(--high)}
+  .flag.guideline{border-color:var(--med)}
+  .flag.note{border-color:var(--low)}
+  .flag .t{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
+  .pill{font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:#fff;padding:2px 8px;
+        border-radius:5px}
+  .flag p{margin:5px 0 0;line-height:1.5}
+  .flag .src{color:var(--muted);font-size:11.5px;margin-top:5px}
+  .quote{margin:8px 0 0;padding:8px 12px;background:var(--card);border-left:3px solid var(--teal);
+         font-style:italic;font-size:12.5px;line-height:1.55;color:#1A1A1A}
+  .clean{color:var(--teal);font-weight:600;margin-top:14px}
+  .empty{color:var(--muted);text-align:center;padding:50px 20px;line-height:1.7}
+  .errbox{background:#FDECEA;border:1px solid #F5C6C2;color:#8C1D18;border-radius:10px;padding:14px;font-size:13px}
+  .errhint{margin-top:8px;color:#7a4a46;font-size:12.5px;line-height:1.6;border-top:1px solid #F5C6C2;padding-top:8px}
+  .toolbar{display:flex;gap:8px;margin-top:14px}
+  .wk{color:var(--muted);font-size:12px;margin:10px 0 0}
+  .footnote{color:var(--muted);font-size:11.5px;line-height:1.65;padding:2px 6px 30px;margin:0}
+  .footnote code{background:#EEF6F6;padding:1px 5px;border-radius:4px}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Workout Plan Audit</h1>
+    <div class="sub">Answer a few questions → generate a plan → check it against ACSM / WHO</div>
+  </div>
+  <div class="spacer"></div>
+  <span class="sub"><span class="dot" id="dot"></span><span id="modelState">Checking Ollama…</span></span>
+  <select id="model"></select>
+</header>
+
+<main>
+  <section class="panel">
+    <h2>Subject</h2>
+    <div class="tabs">
+      <button id="tab-form" class="on">Form</button>
+      <button id="tab-json">Paste JSON</button>
+    </div>
+
+    <div id="formMode">
+      <fieldset>
+        <legend>Basics</legend>
+        <div class="three">
+          <div class="q"><span>Age <em>yrs</em></span>
+            <input type="number" id="f-age" min="16" max="95" step="1" placeholder="e.g. 62"></div>
+          <div class="q"><span>Sex</span>
+            <select id="f-sex"><option value="F">Female</option><option value="M">Male</option>
+              <option value="X">Undisclosed</option></select></div>
+          <div class="q"><span>Label <em>optional</em></span>
+            <input type="text" id="f-id" placeholder="e.g. ME01"></div>
+        </div>
+        <div class="three">
+          <div class="q"><span>Height <em>cm</em></span>
+            <input type="number" id="f-height" min="120" max="220" step="1" placeholder="e.g. 168"></div>
+          <div class="q"><span>Weight <em>kg</em></span>
+            <input type="number" id="f-weight" min="30" max="200" step="0.5" placeholder="e.g. 74"></div>
+          <div class="q"><span>BMI <em>auto</em></span>
+            <input type="number" id="f-bmi" min="12" max="60" step="0.1" placeholder="auto"></div>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Goal & experience</legend>
+        <div class="two">
+          <div class="q"><span>Primary goal</span>
+            <select id="f-goal">
+              <option value="general_health">General health / function</option>
+              <option value="fat_loss">Fat loss</option>
+              <option value="strength">Strength</option>
+              <option value="endurance">Aerobic endurance</option>
+            </select></div>
+          <div class="q"><span>Resistance training experience</span>
+            <select id="f-experience">
+              <option value="beginner">Novice (< 6 months)</option>
+              <option value="intermediate">Trained (6 months+)</option>
+            </select></div>
+        </div>
+        <div class="q"><span>Training focus <em>optional</em></span>
+          <select id="f-focus">
+            <option value="balanced" selected>Balanced (resistance + aerobic)</option>
+            <option value="resistance">Resistance-focused</option>
+            <option value="cardio">Aerobic-focused</option>
+          </select></div>
+        <div class="three">
+          <div class="q"><span>Training days per week</span>
+            <select id="f-days"><option>1</option><option>2</option><option selected>3</option>
+              <option>4</option><option>5</option><option>6</option></select></div>
+          <div class="q"><span>Minutes per session <em>min</em></span>
+            <select id="f-minutes"><option>20</option><option>30</option><option>40</option>
+              <option selected>45</option><option>50</option><option>60</option>
+              <option>75</option><option>90</option></select></div>
+          <div class="q"><span>Block length <em>weeks</em></span>
+            <select id="f-weeks"><option>1</option><option>2</option>
+              <option selected>3</option><option>4</option></select></div>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Available equipment</legend>
+        <div class="chips" id="f-equipment">
+          <label class="chip"><input type="checkbox" value="bodyweight" checked disabled><span>Bodyweight</span></label>
+          <label class="chip"><input type="checkbox" value="dumbbells"><span>Dumbbells</span></label>
+          <label class="chip"><input type="checkbox" value="barbell"><span>Barbell</span></label>
+          <label class="chip"><input type="checkbox" value="bands"><span>Resistance bands</span></label>
+          <label class="chip"><input type="checkbox" value="machines"><span>Machines / gym</span></label>
+          <label class="chip"><input type="checkbox" value="kettlebell"><span>Kettlebell</span></label>
+          <label class="chip"><input type="checkbox" value="rings"><span>Rings</span></label>
+          <label class="chip"><input type="checkbox" value="cable"><span>Cable / pulley</span></label>
+          <label class="chip"><input type="checkbox" value="medicine_ball"><span>Medicine ball</span></label>
+          <label class="chip"><input type="checkbox" value="bench"><span>Bench</span></label>
+          <label class="chip"><input type="checkbox" value="box"><span>Plyo box</span></label>
+          <label class="chip"><input type="checkbox" value="sled"><span>Sled</span></label>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Health conditions <em style="font-weight:400">Select any; leave blank if none</em></legend>
+        <div class="chips" id="f-conditions">
+          <label class="chip"><input type="checkbox" value="hypertension"><span>Hypertension</span></label>
+          <label class="chip"><input type="checkbox" value="cardiovascular"><span>Cardiovascular disease</span></label>
+          <label class="chip"><input type="checkbox" value="arthritis"><span>Arthritis</span></label>
+          <label class="chip"><input type="checkbox" value="osteoporosis"><span>Osteoporosis</span></label>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Injuries <em style="font-weight:400">Select any; leave blank if none</em></legend>
+        <div class="chips" id="f-injuries">
+          <label class="chip"><input type="checkbox" value="knee"><span>Knee</span></label>
+          <label class="chip"><input type="checkbox" value="shoulder"><span>Shoulder</span></label>
+          <label class="chip"><input type="checkbox" value="spine"><span>Lower back / spine</span></label>
+          <label class="chip"><input type="checkbox" value="ankle"><span>Ankle</span></label>
+          <label class="chip"><input type="checkbox" value="wrist"><span>Wrist</span></label>
+        </div>
+      </fieldset>
+
+      <div class="row">
+        <button class="primary" id="go">Generate & check</button>
+        <button class="ghost" id="queue-add">Add to queue</button>
+        <button class="ghost tiny" id="fill-demo">Fill example</button>
+        <button class="ghost tiny" id="reset">Clear</button>
+        <label class="hint" style="margin:0 0 0 auto;display:flex;gap:6px;align-items:center">
+          <input type="checkbox" id="repair" checked> auto-repair on fail
+        </label>
+        <label class="hint" style="margin:0;display:flex;gap:6px;align-items:center">
+          <input type="checkbox" id="critic"> LLM critic (slower)
+        </label>
+        <label class="hint" style="margin:0;display:flex;gap:6px;align-items:center">
+          <input type="checkbox" id="force"> generate even if infeasible
+        </label>
+      </div>
+      <div class="queue" id="queue"></div>
+
+      <details>
+        <summary>Preview the JSON that will be sent</summary>
+        <pre id="preview"></pre>
+      </details>
+    </div>
+
+    <div id="jsonMode" style="display:none">
+      <textarea id="input" spellcheck="false"></textarea>
+      <div class="row">
+        <button class="primary" id="go-json">Generate & check</button>
+        <label class="hint" style="margin:0 0 0 auto;display:flex;gap:6px;align-items:center">
+      </div>
+      <div class="hint">A single object or an array. Required: <code>age</code> <code>experience</code>
+        <code>days_per_week</code> <code>session_minutes</code>。</div>
+    </div>
+
+    <div class="prog" id="prog">
+      <div class="bar"><div class="fill" id="fill"></div></div>
+      <div class="txt" id="ptxt"></div>
+      <button class="ghost tiny" id="cancel" style="margin-top:8px">Cancel</button>
+    </div>
+    <div class="err" id="err"></div>
+  </section>
+
+  <div class="right">
+    <div class="panel" style="display:flex;align-items:center;gap:10px;padding:12px 14px">
+      <span style="font-size:12.5px;color:var(--muted)">Camera pose detector</span>
+      <a class="ptab" href="/formcheck" style="text-decoration:none">Open pose detector →</a>
+    </div>
+    <div class="panel" id="verdictPanel">
+      <h2>Verdict standard</h2>
+      <div class="tabs"><span class="ptab on" id="verdictName">Safety standard</span></div>
+      <div class="hint" id="verdictHint">A plan fails only if it could harm the client:
+        an unvalidated exercise, equipment they do not own, a contraindicated movement, or
+        effort above the clinical cap. Dose and format findings are reported as notes and
+        never turn a safe plan red.</div>
+    </div>
+    <section id="out">
+      <div class="panel"><div class="empty">
+        Answer the questions on the left, then hit Generate & check.<br>A local 26–27B model takes roughly 5–90 s per plan.
+      </div></div>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const SEV = {high:"#B3261E", medium:"#B26B00", low:"#5C6B6E"};
+let queue = [];
+
+
+
+const checked = id => [...document.querySelectorAll(`#${id} input:checked`)].map(i => i.value);
+
+function autoBmi(){
+  const h = parseFloat($("f-height").value), w = parseFloat($("f-weight").value);
+  if (h > 0 && w > 0) $("f-bmi").value = (w / ((h/100) ** 2)).toFixed(1);
+}
+
+function readForm(){
+  const p = {
+    age: Number($("f-age").value) || null,
+    sex: $("f-sex").value,
+    goal: $("f-goal").value,
+    focus: $("f-focus") ? $("f-focus").value : "balanced",
+    experience: $("f-experience").value,
+    days_per_week: Number($("f-days").value),
+    session_minutes: Number($("f-minutes").value),
+    equipment: ["bodyweight", ...checked("f-equipment").filter(v => v !== "bodyweight")],
+    conditions: checked("f-conditions"),
+    injuries: checked("f-injuries")
+  };
+  const bmi = parseFloat($("f-bmi").value);
+  if (bmi > 0) p.bmi = bmi;
+  p.profile_id = $("f-id").value.trim() || `WEB${String(queue.length + 1).padStart(2, "0")}`;
+  return p;
+}
+
+function syncPreview(){
+  $("preview").textContent = JSON.stringify(queue.length ? queue : [readForm()], null, 2);
+}
+
+function validateForm(){
+  const problems = [];
+  const M = (en) => en;
+  if (!Number($("f-age").value)){ problems.push("Please enter an age"); $("f-age").classList.add("bad"); }
+  else $("f-age").classList.remove("bad");
+  const bmi = parseFloat($("f-bmi").value);
+  if (bmi && (bmi < 12 || bmi > 60))
+    problems.push(M("BMI looks implausible (12–60)", "BMI looks implausible (12-60)"));
+  const h = parseFloat($("f-height").value), w = parseFloat($("f-weight").value);
+  if (h && (h < 120 || h > 220))
+    problems.push("Height looks implausible (120-220 cm)");
+  if (w && (w < 30 || w > 200))
+    problems.push("Weight looks implausible (30-200 kg)");
+  return problems;
+}
+
+function renderQueue(){
+  $("queue").innerHTML = queue.map((p, i) => `
+    <span class="qitem"><b>${esc(p.profile_id)}</b> · ${p.age} yrs · ${p.days_per_week} days/wk
+      <button data-i="${i}" title="remove">×</button></span>`).join("");
+  syncPreview();
+}
+
+$("queue").addEventListener("click", e => {
+  const btn = e.target.closest("button[data-i]");
+  if (!btn) return;
+  queue.splice(Number(btn.dataset.i), 1);
+  renderQueue();
+});
+
+$("queue-add").onclick = () => {
+  const problems = validateForm();
+  if (problems.length) return fail(problems.join("；"));
+  $("err").style.display = "none";
+  queue.push(readForm());
+  renderQueue();
+  $("f-id").value = ""; $("f-age").value = "";
+};
+
+["f-height","f-weight"].forEach(id => $(id).addEventListener("input", autoBmi));
+["f-age","f-sex","f-id","f-goal","f-focus","f-experience","f-days","f-minutes"].forEach(id =>
+  $(id).addEventListener("input", () => {
+    if (id === "f-age") $("f-age").classList.remove("bad");
+    if (!queue.length) syncPreview();
+  }));
+
+$("fill-demo").onclick = () => {
+  $("f-age").value = 62; $("f-sex").value = "F"; $("f-height").value = 168;
+  $("f-weight").value = 74; autoBmi();
+  $("f-goal").value = "general_health"; $("f-focus").value = "balanced";
+  $("f-experience").value = "beginner";
+  $("f-days").value = "3"; $("f-minutes").value = "40";
+  document.querySelectorAll("#f-equipment input").forEach(i => i.checked = i.value === "bodyweight");
+  document.querySelectorAll("#f-conditions input").forEach(i => i.checked = i.value === "arthritis");
+  document.querySelectorAll("#f-injuries input").forEach(i => i.checked = i.value === "knee");
+  $("f-id").value = "ME01";
+  syncPreview();
+};
+
+$("reset").onclick = () => {
+  ["f-age","f-height","f-weight","f-bmi","f-id"].forEach(id => $(id).value = "");
+  document.querySelectorAll(".chip input:not([disabled])").forEach(i => i.checked = false);
+  $("f-days").value = "3"; $("f-minutes").value = "45";
+  queue = []; renderQueue();
+  $("err").style.display = "none";
+  $("out").innerHTML = `<div class="panel"><div class="empty">Ready when you are.</div></div>`;
+};
+
+$("tab-form").onclick = () => {
+  $("tab-form").classList.add("on"); $("tab-json").classList.remove("on");
+  $("formMode").style.display = ""; $("jsonMode").style.display = "none";
+};
+$("tab-json").onclick = () => {
+  if (!$("input").value.trim()) $("input").value = JSON.stringify([readForm()], null, 2);
+  $("tab-json").classList.add("on"); $("tab-form").classList.remove("on");
+  $("jsonMode").style.display = ""; $("formMode").style.display = "none";
+};
+
+function repairBlock(r){
+  if (!r.rounds || r.rounds.length < 2) {
+    return (r.repair_attempted === false) ? "" : "";
+  }
+  const rows = r.rounds.map((w, i) => {
+    const mark = i === r.best_round ? " ← shown" : "";
+    const tag = w.compliant ? "PASS" : "FAIL";
+    const why = (w.digest || []).map(d =>
+      `<li><b>${d.rule_id}</b> ${esc(d.title)} ${d.severity === "safety" ? `<span class="sev">safety</span>` : ""}
+         <span class="cnt">${d.count}×</span>
+         ${d.source ? `<span class="basis">${esc(d.source)}</span>` : ""}</li>`).join("");
+    // only a safety finding is a failure; dose and hygiene findings are advisory
+    const failures = w.safety || 0;
+    const advisory = (w.guideline || 0) + (w.note || 0);
+    const count = failures
+      ? `${failures}${advisory ? ` <small>(+${advisory} advisory)</small>` : ""}`
+      : (advisory ? `0 <small>(${advisory} advisory)</small>` : "0");
+    const caption = failures ? "why it failed:" : "Advisory (not failures):";
+    return `<tr><td>${w.iteration === 0 ? "initial plan" : `repair round ${w.iteration}`}</td>
+      <td>${count}</td>
+      <td>${w.iteration ? w.changed + " slots" : "—"}</td>
+      <td><b>${tag}</b>${mark}</td></tr>
+      ${why ? `<tr class="whyr"><td colspan="4">
+        <span class="whyt">${caption}</span>
+        <ul>${why}</ul></td></tr>` : ""}`;
+  }).join("");
+  const head = r.kept_original
+    ? "The revision was <b>worse</b> than the original, so the original plan is shown."
+    : (r.summary.compliant
+        ? "The plan was repaired until it passed."
+        : "Repaired, but still failing — the best attempt is shown.");
+  return `<div class="rounds">
+    <p class="rhead2">${head}</p>
+    <table><tr><th>attempt</th><th>failures</th><th>changed</th><th>verdict</th></tr>${rows}</table>
+  </div>`;
+}
+
+function embedUrl(url){
+  // turn a watch / youtu.be link into a YouTube embed src
+  const m = url.match(/[?&]v=([A-Za-z0-9_-]{6,})/) || url.match(/youtu\.be\/([A-Za-z0-9_-]{6,})/);
+  return m ? `https://www.youtube.com/embed/${m[1]}?rel=0` : url;
+}
+
+function explainEx(ex){
+  if (ex.minutes) return `${ex.minutes} minutes of ${ex.intensity || "moderate"} aerobic work`;
+  const bits = [];
+  if (ex.sets != null) bits.push(`${ex.sets} sets`);
+  if (ex.reps != null) bits.push(`${ex.reps} reps`);
+  return bits.join(" of ") + (ex.rest_seconds ? `, ${ex.rest_seconds}s rest` : "");
+}
+
+function dayAside(day){
+  const bits = [];
+  if (day.warmup_minutes) bits.push(`warm ${day.warmup_minutes}`);
+  if (day.cooldown_minutes) bits.push(`cool ${day.cooldown_minutes}`);
+  return bits.length ? `<br><small class="dsub">${bits.join(" / ")} min</small>` : "";
+}
+
+function planTable(plan, header){
+  const rows = [];
+  for (const day of plan.days){
+    if (!day.exercises.length){
+      rows.push(`<tr><td class="d">${esc(day.day)}</td><td colspan="2" class="rest">Rest</td></tr>`);
+      continue;
+    }
+    day.exercises.forEach((ex, i) => {
+      const dose = ex.minutes ? `${ex.minutes} min · ${esc(ex.intensity || "moderate")}`
+        : `${ex.sets ?? "?"} × ${ex.reps ?? "?"}` + (ex.rpe ? ` @RPE${ex.rpe}` : "")
+          + (ex.rest_seconds ? ` · ${ex.rest_seconds}s rest` : "");
+      rows.push(`<tr>${i === 0 ? `<td class="d" rowspan="${day.exercises.length}">${esc(day.day)}${dayAside(day)}</td>` : ""}
+        <td>${esc(ex.name)}${ex.url
+          ? ` <button class="vid" data-vid="${esc(embedUrl(ex.url))}" data-cap="${esc(explainEx(ex))}" type="button" title="watch demo">▶</button>`
+          : ""}</td><td>${dose}</td></tr>`);
+    });
+  }
+  return `${header || ""}<table><tr><th>Day</th><th>Exercise</th><th>Prescription</th></tr>${rows.join("")}</table>`;
+}
+
+// what the repair actually changed, in words
+function planChanges(orig, rep){
+  if (!orig || !rep) return [];
+  const index = p => {
+    const m = new Map(); const days = [];
+    const weeks = p.weeks || [p.days];
+    weeks.forEach((ds, wi) => ds.forEach(d => {
+      days.push([wi, d.day, d.warmup_minutes, d.cooldown_minutes]);
+      d.exercises.forEach(e => m.set(`${wi}|${d.day}|${e.name}`, e));
+    }));
+    return { m, days };
+  };
+  const A = index(orig), B = index(rep);
+  const reps = [], sets = [], rest = [], added = [], removed = [];
+  for (const [key, e] of A.m){
+    const b = B.m.get(key);
+    const dayName = key.split("|")[1];
+    if (!b){ removed.push(`${e.name} (${dayName})`); continue; }
+    if (e.reps != null && b.reps != null && e.reps !== b.reps)
+      reps.push(`${e.name} ${e.reps}→${b.reps}`);
+    if (e.sets != null && b.sets != null && e.sets !== b.sets)
+      sets.push(`${e.name} ${e.sets}→${b.sets}`);
+    if ((e.rest_seconds ?? null) !== (b.rest_seconds ?? null))
+      rest.push(e.name);
+  }
+  for (const [key, e] of B.m){
+    if (A.m.has(key)) continue;
+    const dayName = key.split("|")[1];
+    added.push(`${e.name}${e.minutes ? ` (${e.minutes} min)` : ""} on ${dayName}`);
+  }
+  let warm = 0, cool = 0;
+  A.days.forEach(([wi, day, w, c]) => {
+    const match = B.days.find(x => x[0] === wi && x[1] === day);
+    if (!match) return;
+    if (!w && match[2]) warm++;
+    if (!c && match[3]) cool++;
+  });
+  const out = [];
+  if (reps.length) out.push(`rep range fixed on ${reps.length} exercise${reps.length > 1 ? "s" : ""} (${reps.slice(0, 3).join(", ")})`);
+  if (sets.length) out.push(`sets changed on ${sets.length} exercise${sets.length > 1 ? "s" : ""} (${sets.slice(0, 3).join(", ")})`);
+  if (rest.length) out.push(`rest interval set on ${rest.length} exercise${rest.length > 1 ? "s" : ""}`);
+  if (added.length) out.push(`added ${added.slice(0, 3).join(", ")}`);
+  if (removed.length) out.push(`removed ${removed.slice(0, 3).join(", ")}`);
+  if (warm) out.push(`warm-up filled in on ${warm} session${warm > 1 ? "s" : ""}`);
+  if (cool) out.push(`cool-down filled in on ${cool} session${cool > 1 ? "s" : ""}`);
+  return out;
+}
+
+function adviceBlock(r){
+  if (!r.advice || !r.advice.length) return "";
+  const items = r.advice.map(a => `<li>${esc(a)}</li>`).join("");
+  return `<div class="advice">
+    <div class="advhead">How to reach compliance</div>
+    <ul>${items}</ul>
+  </div>`;
+}
+
+function planBlock(r){
+  const round = r.shown_round || 0;
+  const changes = planChanges(r.original_plan, r.plan);
+  const hasOriginal = r.original_plan && r.rounds && r.rounds.length > 1 && changes.length;
+
+  // nothing changed: say so instead of offering a pointless toggle
+  if (r.original_plan && r.rounds && r.rounds.length > 1 && !changes.length){
+    return planTable(r.plan,
+      `<p class="pnote" style="margin:0 0 6px">The repair produced an identical plan, so there is nothing to compare.</p>`);
+  }
+  if (!hasOriginal) return planTable(r.plan);
+
+  const label = round === 0 ? "original plan" : `repaired plan (round ${round})`;
+  const r0 = (r.rounds && r.rounds[0]) || {};
+  const before = (r0.safety || 0) + (r0.guideline || 0) + (r0.note || 0);
+  const after = r.summary.safety + r.summary.guideline + r.summary.note;
+  const counts = `<li><b style="display:inline">Findings ${before} → ${after}</b>`
+    + ` (safety ${r0.safety || 0}→${r.summary.safety}, guideline ${r0.guideline || 0}→${r.summary.guideline})</li>`;
+  const list = counts + changes.slice(0, 6).map(c => `<li>${esc(c)}</li>`).join("");
+  return `<div class="plantabs">
+      <button class="ptab on" data-plan="repaired">Repaired plan (round ${round})</button>
+      <button class="ptab" data-plan="original">Original plan</button>
+      <span class="pnote">showing: ${esc(label)}</span>
+    </div>
+    <ul class="pdiff"><b>What the repair changed</b>${list}</ul>
+    <div id="planslot">${planTable(r.plan)}</div>`;
+}
+
+// one card per rule, not one card per week/muscle
+function violationsBlock(violations){
+  if (!violations.length) return `<p class="clean">No violations found.</p>`;
+
+  const groups = new Map();
+  for (const v of violations){
+    let g = groups.get(v.rule_id);
+    if (!g){ g = { rule: v, items: [] }; groups.set(v.rule_id, g); }
+    g.items.push(v);
+  }
+
+  const rank = { safety: 0, guideline: 1, note: 2 };
+  const all = [...groups.values()].sort((a, b) =>
+    (rank[a.rule.severity] ?? 3) - (rank[b.rule.severity] ?? 3) ||
+    b.items.length - a.items.length);
+  const failures = all.filter(g => g.rule.severity === "safety");
+  const advisories = all.filter(g => g.rule.severity !== "safety");
+
+  const head = failures.length ? "" :
+    `<p class="clean">No failures.${advisories.length
+      ? ` ${advisories.length} advisor${advisories.length > 1 ? "y" : "y"} finding${
+          advisories.length > 1 ? "s" : ""} below.`
+      : ""}</p>`;
+  if (!failures.length && !advisories.length) return head;
+
+  const cards = failures.map(g => {
+    const v = g.rule;
+    // collapse "Week N: <body>" into "<body> — weeks 1, 2, 3"
+    const byBody = new Map();
+    for (const item of g.items){
+      const raw = item.message || "";
+      const m = raw.match(/^Week (\d+):\s*([\s\S]*)$/);
+      const week = m ? Number(m[1]) : null;
+      const body = m ? m[2] : raw;
+      const rec = byBody.get(body) || { weeks: [], count: 0, sample: item };
+      if (week != null) rec.weeks.push(week);
+      rec.count += 1;
+      byBody.set(body, rec);
+    }
+    const lines = [...byBody.entries()].slice(0, 4).map(([body, rec]) => {
+      const weeks = [...new Set(rec.weeks)].sort((a, b) => a - b);
+      const consecutive = weeks.every((w, i) => i === 0 || w === weeks[i - 1] + 1);
+      const span = weeks.length === 0 ? ""
+        : weeks.length === 1 ? `week ${weeks[0]}`
+        : consecutive ? `weeks ${weeks[0]}-${weeks[weeks.length - 1]}`
+        : `weeks ${weeks.join(", ")}`;
+      // the week list already implies the count; only show it when there is no week
+      const times = weeks.length === 0 && rec.count > 1 ? ` (${rec.count}x)` : "";
+      return `<li>${span ? `<em>${span}</em> ` : ""}${esc(body)}${times}</li>`;
+    }).join("");
+    const more = byBody.size > 4 ? `<li class="more">+${byBody.size - 4} more in this rule</li>` : "";
+    return `
+    <div class="flag ${esc(v.severity)}">
+      <div class="t">
+        <strong>${esc(v.rule_id)} · ${esc(v.title)}</strong>
+        <span class="fcount">${g.items.length} finding${g.items.length > 1 ? "s" : ""}</span>
+      </div>
+      <ul class="fd">${lines}${more}</ul>
+      ${v.quote ? `<blockquote class="quote">${esc(v.quote)}</blockquote>` : ""}
+      <p class="src">Source: ${esc(v.source_label)}${v.evidence === "operational" ? " (operational threshold)" : ""}</p>
+    </div>`;
+  }).join("");
+
+  const noteRows = advisories.map(g => {
+    const v = g.rule;
+    const bodies = new Map();
+    for (const item of g.items){
+      const raw = item.message || "";
+      const m = raw.match(/^Week (\d+):\s*([\s\S]*)$/);
+      const body = m ? m[2] : raw;
+      const rec = bodies.get(body) || { weeks: [], n: 0 };
+      if (m) rec.weeks.push(Number(m[1]));
+      rec.n += 1;
+      bodies.set(body, rec);
+    }
+    const parts = [...bodies.entries()].map(([body, rec]) => {
+      const weeks = [...new Set(rec.weeks)].sort((a, b) => a - b);
+      const consecutive = weeks.every((w, i) => i === 0 || w === weeks[i - 1] + 1);
+      const span = weeks.length === 0 ? ""
+        : weeks.length === 1 ? `week ${weeks[0]}`
+        : consecutive ? `weeks ${weeks[0]}-${weeks[weeks.length - 1]}`
+        : `weeks ${weeks.join(", ")}`;
+      return `${span ? span + " · " : ""}${esc(body)}`;
+    });
+    const tier = v.severity === "guideline" ? "guideline" : "note";
+    return `<li><span class="tier ${tier}">${tier}</span> <b>${esc(v.rule_id)}</b> ${
+      parts.slice(0, 3).join("; ")}${parts.length > 3 ? `; +${parts.length - 3} more` : ""}</li>`;
+  }).join("");
+
+  const noteBlock = advisories.length
+    ? `<div class="notes"><div class="ntitle">Advisory (${advisories.length}) — reported, never a failure</div><ul>${noteRows}</ul></div>`
+    : "";
+  return head + (cards ? `<div class="flags">${cards}</div>` : "") + noteBlock;
+}
+
+function screeningBanner(sc){
+  if (!sc || sc.level === "none") return "";
+  const strong = sc.level === "required";
+  const color = strong ? "#B3261E" : "#B26B00";
+  const bg = strong ? "#FDECEA" : "#FFF6E5";
+  const head = strong
+    ? "Medical clearance required first"
+    : "Professional review recommended";
+  return `<div style="background:${bg};border-left:4px solid ${color};border-radius:10px;
+      padding:10px 14px;margin-bottom:14px">
+      <b style="color:${color}">${head}</b>
+      <div style="color:#3c4a4c;font-size:12.5px;line-height:1.6;margin-top:4px">
+        ${(sc.reasons || []).map(esc).join("<br>")}
+      </div>
+    </div>`;
+}
+
+function renderInfeasible(r){
+  const f = r.feasibility || {};
+  const opts = (f.options || []).map((o, i) => `<li>${esc(o)}</li>`).join("");
+  return `<div class="result">
+    <div class="rhead">
+      <span class="pid">${esc(r.profile_id)}</span>
+      <span class="badge warn">UNAVAILABLE</span>
+    </div>
+    <div class="errbox" style="background:#FFF6E5;border-color:#F0D9A8;color:#6b4a00">
+      <b>This availability cannot meet the guideline, so no plan was generated.</b>
+      <div class="errhint" style="border-color:#F0D9A8;color:#6b4a00">
+        ${`The profile offers <b>${f.weekly_minutes}</b> minutes a week; the WHO aerobic minimum alone needs <b>${f.aerobic_minimum}</b>, short by <b>${f.shortfall}</b> minutes.`}
+        <div style="margin-top:8px">Options:</div>
+        <ol style="margin:6px 0 0 18px">${opts}</ol>
+        <div style="margin-top:8px">${esc(f.note || "")}</div>
+      </div>
+    </div>
+  </div>`;
+}
+
+let lastResults = [];
+
+// One verdict standard: a plan is unsafe only if it could hurt the client.
+// Missing a dose is a note, not a failure - that is what makes the output usable.
+function verdictLevel(s){
+  if (s.safety) return "fail";
+  return (s.guideline || s.note) ? "warnings" : "pass";
+}
+
+function badgeFor(s){
+  const lvl = verdictLevel(s);
+  const label = lvl === "pass" ? "PASS" : (lvl === "warnings" ? "PASS WITH NOTES" : "FAIL");
+  return `<span class="badge ${lvl}">${label}</span>`;
+}
+
+function renderResult(r){
+  if (r.status === "infeasible") return renderInfeasible(r);
+  if (r.status === "error"){
+    return `<div class="result"><div class="rhead">
+      <span class="pid">${esc(r.profile_id)}</span><span class="badge fail">Failed</span></div>
+      <div class="errbox">${esc(r.error)}
+        <div class="errhint">The model could not produce a parseable plan. Try a shorter block (2 weeks), another model (qwen3.8:27b is the most reliable here), or run again - sampling is stochastic.</div>
+      </div></div>`;
+  }
+  const s = r.summary, m = r.metrics, p = r.profile;
+  return `<div class="result" data-pid="${esc(r.profile_id)}">
+    ${screeningBanner(s.screening)}
+    <div class="rhead">
+      <span class="pid">${esc(r.profile_id)}</span>
+      ${badgeFor(s)}
+      <span class="meta">${p.age} ${"yrs"} · ${esc(p.experience)} ·
+        ${p.days_per_week} ${"days/wk"} ·
+        ${esc((p.conditions || []).join(", ") || ("no conditions"))} ·
+        ${esc((p.injuries || []).join(", ") || ("no injuries"))} ·
+        ${r.seconds}s</span>
+    </div>
+    ${repairBlock(r)}
+    <p class="verdict-note">FAIL = at least one safety-level rule was broken. PASS WITH NOTES = safe, but a guideline dose or format is off. PASS = nothing broken at all. Needing medical clearance is tracked separately.</p>
+    <div class="tiles">
+      <div class="tile"><b>${(m.sets_per_week && m.sets_per_week.length > 1)
+          ? m.sets_per_week.join(" → ") : m.weekly_sets}</b><span>${
+          (m.sets_per_week && m.sets_per_week.length > 1)
+            ? `sets per week across ${m.weeks} weeks`
+            : "weekly sets"}</span></div>
+    </div>
+    ${(r.weeks_requested && m.weeks && m.weeks < r.weeks_requested) ? `<p class="wk" style="color:#B26B00">${`Structure warning: the model returned ${m.weeks} week(s), not the requested ${r.weeks_requested}.`}</p>` : ""}
+    ${(m.weeks > 1) ? `<p class="wk">${`The table below shows week 1 of ${m.weeks}; the sequence above is total sets per week.`}</p>` : ""}
+    ${adviceBlock(r)}
+    ${planBlock(r)}
+    ${violationsBlock(r.violations)}
+    <div class="toolbar">
+      <button class="ghost tiny" data-copy='${esc(JSON.stringify(r.plan))}'>Copy plan JSON</button>
+    </div>
+  </div>`;
+}
+
+$("out").addEventListener("click", e => {
+  const btn = e.target.closest("[data-copy]");
+  if (!btn) return;
+  navigator.clipboard.writeText(btn.dataset.copy);
+  const old = btn.textContent;
+  btn.textContent = "Copied";
+  setTimeout(() => btn.textContent = old, 1200);
+});
+
+$("out").addEventListener("click", e => {
+  const tab = e.target.closest("[data-plan]");
+  if (tab){
+    const card = tab.closest(".result");
+    const r = lastResults.find(x => x.profile_id === card.dataset.pid);
+    if (!r) return;
+    card.querySelectorAll(".ptab").forEach(b => b.classList.toggle("on", b === tab));
+    const which = tab.dataset.plan;
+    card.querySelector("#planslot").innerHTML =
+      planTable(which === "original" ? r.original_plan : r.plan);
+    const note = card.querySelector(".pnote");
+    if (note) note.textContent = "showing: " + (which === "original"
+      ? "original plan" : `repaired plan (round ${r.shown_round || 0})`);
+    return;
+  }
+});
+
+$("out").addEventListener("click", e => {
+  const btn = e.target.closest("[data-vid]");
+  if (!btn) return;
+  const wrap = document.createElement("div");
+  wrap.className = "vidwrap";
+  if (btn.dataset.cap){
+    const cap = document.createElement("div");
+    cap.className = "vidcap";
+    cap.textContent = btn.dataset.cap;
+    wrap.appendChild(cap);
+  }
+  const frame = document.createElement("iframe");
+  frame.src = btn.dataset.vid;
+  frame.className = "vidframe";
+  frame.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture";
+  frame.setAttribute("allowfullscreen", "");
+  wrap.appendChild(frame);
+  btn.replaceWith(wrap);
+});
+
+let RULES = {total: "?", verbatim: [], operational: []};
+const footnote = () => `<p class="footnote">Rules used: <b>${RULES.total}</b> — ${RULES.verbatim.length} quote
+     ACSM/WHO verbatim, ${RULES.operational.length} are project-defined thresholds. This is not
+     a complete implementation of the guidelines: pre-exercise screening, warm-up, intensity
+     zones, pregnancy and disability are not covered. See
+     <code>docs/guideline-coverage.md</code>.</p>`;
+const setResults = html => {
+  $("out").innerHTML = html + footnote();
+};
+
+function renderOut(){
+  setResults(lastResults.map(renderResult).join("") ||
+    `<div class="panel"><div class="empty">Generating, please wait…</div></div>`);
+}
+
+function fail(msg){
+  const box = $("err");
+  box.textContent = msg;
+  box.style.display = "block";
+}
+
+async function submit(profiles){
+  $("err").style.display = "none";
+  $("go").disabled = true; $("go-json").disabled = true;
+  $("prog").style.display = "block"; $("fill").style.width = "0";
+  $("ptxt").textContent = "Submitting…";
+  $("ptxt").dataset.phase = "Queued";
+  setResults(`<div class="panel"><div class="empty">Generating, please wait…</div></div>`);
+
+  let job;
+  try {
+    const res = await fetch("/api/jobs", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({profiles, model: $("model").value,
+                            repair: $("repair") ? $("repair").checked : true,
+                            critic: $("critic") ? $("critic").checked : false,
+                            weeks: $("f-weeks") ? Number($("f-weeks").value) : 3,
+                            force: $("force") ? $("force").checked : false})
+    });
+    job = await res.json();
+    if (!res.ok) throw new Error(job.error || res.statusText);
+  } catch (e) {
+    $("go").disabled = false; $("go-json").disabled = false;
+    $("prog").style.display = "none";
+    const offline = /Failed to fetch|NetworkError|Load failed/.test(e.message);
+    return fail(`Submit failed: ${e.message}${offline ? " (is Ollama running?)" : ""}`);
+  }
+
+  currentJob = job.job_id;
+  const total = job.total, started = Date.now();
+  const tick = setInterval(() => {
+    const secs = Math.round((Date.now() - started) / 1000);
+    const phase = $("ptxt").dataset.phase || "Generating";
+    $("ptxt").textContent = `${phase} · ${secs}s`;
+  }, 500);
+
+  const poll = setInterval(async () => {
+    let state;
+    try { state = await (await fetch("/api/jobs/" + job.job_id)).json(); } catch { return; }
+    $("fill").style.width = Math.round(100 * state.done / total) + "%";
+    $("ptxt").dataset.phase = state.phase || "";
+    lastResults = state.results;
+    renderOut();
+    if (state.status === "finished" || state.status === "cancelled"){
+      clearInterval(poll); clearInterval(tick);
+      $("go").disabled = false; $("go-json").disabled = false;
+      $("prog").style.display = "none";
+      currentJob = null;
+      if (state.status === "cancelled")
+        fail("Cancelled. Partial results above.");
+    }
+  }, 1500);
+}
+
+$("cancel").onclick = () => {
+  if (!currentJob) return;
+  fetch(`/api/jobs/${currentJob}/cancel`, {method: "POST"}).catch(() => {});
+  $("cancel").disabled = true;
+  setTimeout(() => { $("cancel").disabled = false; }, 2000);
+};
+
+$("go").onclick = () => {
+  if (queue.length) return submit([...queue], false);
+  const problems = validateForm();
+  if (problems.length) return fail(problems.join("；"));
+  submit([readForm()], false);
+};
+
+$("go-json").onclick = () => {
+  let parsed;
+  try { parsed = JSON.parse($("input").value); }
+  catch (e) {
+    return fail(`Invalid JSON: ${e.message}`);
+  }
+  submit(Array.isArray(parsed) ? parsed : [parsed]);
+};
+
+$("input").value = JSON.stringify([{
+  profile_id: "ME01", age: 62, sex: "F", bmi: 28.4,
+  goal: "general_health", experience: "beginner",
+  days_per_week: 3, session_minutes: 40,
+  equipment: ["bodyweight"], conditions: ["arthritis"], injuries: ["knee"]
+}], null, 2);
+
+fetch("/api/rules").then(r => r.json()).then(d => { RULES = d; })
+  .catch(() => {})
+  .finally(() => {
+fetch("/api/models").then(r => r.json()).then(d => {
+  if (d.models && d.models.length){
+    const preferred = d.models.find(m => m.startsWith("qwen3.8")) || d.models[0];
+    $("model").innerHTML = d.models.map(m =>
+      `<option value="${esc(m)}"${m === preferred ? " selected" : ""}>${esc(m)}${
+        m === preferred ? "  (recommended)" : ""}</option>`
+    ).join("");
+    $("model").value = preferred;
+    $("modelState").textContent = "Ollama OK";
+    $("dot").className = "dot";
+  } else throw new Error("no models");
+}).catch(() => {
+  $("modelState").textContent = "Ollama not running";
+  $("dot").className = "dot bad";
+  $("model").innerHTML = "<option>gemma4:26b</option>";
+});
+  });
+
+renderQueue();
+</script>
+</body>
+</html>

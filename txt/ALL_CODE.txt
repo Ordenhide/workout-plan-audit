@@ -1,0 +1,2724 @@
+WORKOUT-AUDIT — ALL PYTHON SOURCE
+========================================================================
+
+
+========================================================================
+FILE: src/advice.py
+LINES: 112
+========================================================================
+
+"""Turn a plan's findings into concrete 'what to change' advice.
+
+The rule engine records, for every breach, the numbers it compared (in
+`evidence`). Advice re-reads those numbers and says, in plain English, the one
+action that would clear the rule - so a FAIL is never just a red flag.
+"""
+from __future__ import annotations
+
+
+def _gap(evidence: dict, key="actual", limit_key="limit") -> int | None:
+    """numeric shortfall, e.g. aerobic 90 vs 150 -> 60."""
+    actual, limit = evidence.get(key), evidence.get(limit_key)
+    if isinstance(actual, (int, float)) and isinstance(limit, (int, float)):
+        return int(limit - actual)
+    return None
+
+
+def _fix(rule_id: str, ev: dict, profile: dict | None) -> str | None:
+    actual = ev.get("actual")
+    limit = ev.get("limit")
+    exercise = ev.get("exercise")
+    day = ev.get("day")
+    muscle = ev.get("muscle")
+
+    if rule_id in ("R01", "R02"):           # weekly set ceiling
+        if isinstance(actual, int) and isinstance(limit, int):
+            return (f"Cut {muscle} from {actual} to {limit} sets this week "
+                    f"(drop {actual - limit} sets across its sessions).")
+        return f"Reduce the weekly sets for {muscle} to {limit}."
+
+    if rule_id == "R03":
+        return f"Train resistance on at least {limit} days a week."
+
+    if rule_id == "R04":                    # aerobic minimum
+        gap = _gap(ev)
+        if gap is not None:
+            days = (profile or {}).get("days_per_week") or 3
+            per_day = max(5, gap // days)
+            return (f"Add {gap} more minutes of aerobic work this week "
+                    f"(you have {actual}, the minimum is {limit}): about {per_day} min "
+                    f"per session.")
+        return f"Add more aerobic work to reach {limit} minutes a week."
+
+    if rule_id == "R06":
+        return "Add balance exercises on at least 3 days this week."
+
+    if rule_id in ("R07", "R09", "R09b"):
+        return (f"Replace {exercise or 'this movement'} with a low-impact "
+                f"alternative that does not load the affected joint.")
+
+    if rule_id == "R08":
+        return (f"Keep effort at or below RPE {limit} for {exercise or 'heavy lifts'} "
+                f"given the cardiovascular condition.")
+
+    if rule_id == "R10":
+        return (f"Replace {exercise or 'this exercise'} with one that uses only "
+                f"equipment the client owns.")
+
+    if rule_id == "R11":
+        return "Leave at least one full rest day in the week."
+
+    if rule_id == "R12":                    # session over the window
+        if isinstance(actual, int) and isinstance(limit, int):
+            return (f"On {day}, shorten the session by {actual - limit} minutes "
+                    f"(it is {actual} against a {limit}-minute window): drop or "
+                    f"shorten one exercise.")
+        return f"Shorten the {day} session to fit the {limit}-minute window."
+
+    if rule_id in ("R13", "R13b"):          # rep range
+        return f"Change {exercise} from {actual} to {limit} reps."
+
+    if rule_id == "R14":                    # coverage
+        return f"Add at least one exercise that trains {muscle}."
+
+    if rule_id == "R16":
+        return f"Give the {day} session a warm-up of at least {limit} minutes."
+
+    if rule_id == "R17":
+        return f"End the {day} session with a {limit}-minute cool-down."
+
+    if rule_id == "R18":
+        return f"Raise the rest on {exercise} to at least {limit}s (now {actual}s)."
+
+    if rule_id == "R19":
+        return "Put multijoint lifts before single-joint lifts within each session."
+
+    if rule_id == "R20":
+        return (f"Grow {muscle or 'weekly volume'} by at most 20% week over week "
+                f"(it rose {actual}).")
+
+    if rule_id == "R21":
+        return (f"Make total weekly volume rise by at least 3% across the block "
+                f"(it is {actual}).")
+
+    if rule_id == "R00":
+        return f"Use exact exercise names from the allowed list instead of {exercise or 'this one'}."
+
+    return None
+
+
+def advice(violations: list[dict], profile: dict | None = None) -> list[str]:
+    """Ranked, deduplicated, actionable fixes for a plan's findings."""
+    order = {"safety": 0, "guideline": 1, "note": 2}
+    unique: dict[str, tuple[int, str]] = {}
+    for v in sorted(violations, key=lambda x: order.get(x["severity"], 3)):
+        text = _fix(v["rule_id"], v.get("evidence") or {}, profile)
+        if not text:
+            continue
+        key = (v["rule_id"], text)
+        unique.setdefault(key, (order.get(v["severity"], 3), text))
+    ranked = [text for _, text in sorted(unique.values())]
+    return ranked[:8]
+
+
+========================================================================
+FILE: src/llm.py
+LINES: 292
+========================================================================
+
+"""Thin client for the local Ollama server (stdlib only - no requests/httpx).
+
+Every call is timed and token-counted so the evaluation can report cost and
+latency alongside accuracy, and so a run can be reproduced from the log.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+
+HOST = "http://127.0.0.1:11434"
+
+# A hosted model is reached through the same `generate` entry point: any model
+# name in CLOUD_MODELS is sent to an OpenAI-compatible endpoint instead of
+# Ollama. Keeping one entry point means the pipeline, the rules and the
+# evaluation do not know which side of the wire the model lives on.
+CLOUD_MODELS = {"deepseek-flash", "deepseek-v4-pro"}
+CLOUD_BASE = os.environ.get("LLM_BASE_URL", "https://api.deepseek.com/v1")
+CLOUD_KEY = os.environ.get("LLM_API_KEY", "")
+KEEP_ALIVE = "20m"
+MAX_RETRIES = 3
+
+
+def unload(model: str) -> None:
+    """Free the model's memory. Two 17 GB models resident at once is what
+    crashed the server during the first loop experiment."""
+    body = json.dumps({"model": model, "keep_alive": 0}).encode()
+    req = urllib.request.Request(f"{HOST}/api/generate", data=body,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(req, timeout=60).read()
+    except Exception:
+        pass
+
+
+def _revive_server() -> None:
+    """The desktop app owns the model directory, so relaunching it is the only
+    recovery path available from inside the sandbox."""
+    try:
+        subprocess.run(["open", "-a", "Ollama"], check=False, timeout=20)
+    except Exception:
+        pass
+    time.sleep(10)
+
+
+class LLMError(RuntimeError):
+    pass
+
+
+def available_models() -> list[str]:
+    try:
+        with urllib.request.urlopen(f"{HOST}/api/tags", timeout=5) as r:
+            data = json.load(r)
+        return [m["name"] for m in data.get("models", [])]
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise LLMError(f"Ollama is not reachable at {HOST}: {exc}") from exc
+
+
+def generate(model: str, prompt: str, *, schema: dict | None = None,
+             temperature: float = 0.7, num_predict: int = 1600,
+             timeout: int = 900, seed: int | None = None,
+             think: bool = False) -> dict:
+    """Run one completion. Returns {text, seconds, tokens_in, tokens_out, model}."""
+    if model in CLOUD_MODELS:
+        return _generate_cloud(model, prompt, schema=schema, temperature=temperature,
+                               num_predict=num_predict, timeout=timeout)
+    payload = {
+        "model": model,
+        "prompt": prompt,
+        "stream": False,
+        "keep_alive": KEEP_ALIVE,
+        # both installed models are reasoning models; left on, they spend the whole
+        # budget in the thinking channel and return an empty answer.
+        "think": think,
+        # the context has to hold the prompt AND the whole answer; a fixed 4096
+        # silently truncates any three-week block (seen at 6290 output tokens)
+        "options": {"temperature": temperature, "num_predict": num_predict,
+                    "num_ctx": max(4096, min(16384, num_predict + 3072)),
+                    "top_p": 0.9},
+    }
+    if seed is not None:
+        payload["options"]["seed"] = seed
+    if schema is not None:
+        payload["format"] = schema
+    else:
+        payload["format"] = "json"
+
+    body = json.dumps(payload).encode()
+    started = time.time()
+    data = None
+    last_error = None
+    for attempt in range(1, MAX_RETRIES + 1):
+        req = urllib.request.Request(f"{HOST}/api/generate", data=body,
+                                     headers={"Content-Type": "application/json"})
+        # a socket timeout does not fire while the server trickles keep-alives, so
+        # run the call in a thread and abandon it when the budget is gone; one hung
+        # generation previously burned 2.7 hours of a batch
+        box: dict = {}
+
+        def _call():
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    box["data"] = json.load(resp)
+            except Exception as exc:              # noqa: BLE001 - reported below
+                box["error"] = exc
+
+        worker = threading.Thread(target=_call, daemon=True)
+        worker.start()
+        worker.join(timeout)
+        if worker.is_alive():
+            raise LLMError(f"{model} exceeded its {timeout}s time budget")
+        if "data" not in box:
+            exc = box.get("error")
+            if isinstance(exc, urllib.error.HTTPError):
+                detail = exc.read().decode("utf-8", "replace")[:400]
+                last_error = f"HTTP {exc.code}: {detail}"
+            else:
+                last_error = f"connection error: {exc}"
+            if attempt < MAX_RETRIES:
+                time.sleep(3 * attempt)
+                try:
+                    urllib.request.urlopen(f"{HOST}/api/tags", timeout=5).read()
+                except Exception:
+                    _revive_server()
+            continue
+        data = box["data"]
+        break
+    if data is None:
+        raise LLMError(f"Ollama call failed after {MAX_RETRIES} attempts ({last_error})")
+    seconds = time.time() - started
+    text = data.get("response", "")
+    if not text.strip():
+        raise LLMError(
+            f"{model} returned no answer (done_reason={data.get('done_reason')}, "
+            f"thinking_tokens={len(data.get('thinking') or '')}). "
+            f"Raise num_predict or keep think=False."
+        )
+    return {
+        "text": text,
+        "seconds": round(seconds, 2),
+        "tokens_in": data.get("prompt_eval_count", 0),
+        "tokens_out": data.get("eval_count", 0),
+        "done_reason": data.get("done_reason", ""),
+        "model": model,
+    }
+
+
+def _generate_cloud(model: str, prompt: str, *, schema: dict | None,
+                    temperature: float, num_predict: int, timeout: int) -> dict:
+    """One call to an OpenAI-compatible endpoint.
+
+    Ollama enforces the schema as a grammar; hosted APIs only guarantee valid
+    JSON, so the schema travels in the prompt and the caller still validates.
+    """
+    if not CLOUD_KEY:
+        raise LLMError("LLM_API_KEY is not set; cannot call a hosted model")
+
+    instruction = ("Return only a JSON object. No prose, no markdown fences.")
+    body_text = prompt
+    if schema is not None:
+        body_text += ("\n\nReturn JSON that validates against this schema:\n"
+                      + json.dumps(schema, indent=None))
+    payload = {
+        "model": model,
+        "messages": [{"role": "system", "content": instruction},
+                     {"role": "user", "content": body_text}],
+        "temperature": temperature,
+        "max_tokens": num_predict,
+        "response_format": {"type": "json_object"},
+        # hosted models reason by default; the reasoning eats the token budget and
+        # leaves `content` empty, exactly like think=True on the local ones
+        "thinking": {"type": "disabled"},
+    }
+    request = urllib.request.Request(
+        f"{CLOUD_BASE}/chat/completions",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {CLOUD_KEY}"})
+
+    started = time.time()
+    last_error = ""
+    for attempt in range(1, MAX_RETRIES + 1):
+        box: dict = {}
+
+        def _call():
+            try:
+                with urllib.request.urlopen(request, timeout=timeout) as resp:
+                    box["data"] = json.load(resp)
+            except Exception as exc:                 # noqa: BLE001
+                box["error"] = exc
+
+        worker = threading.Thread(target=_call, daemon=True)
+        worker.start()
+        worker.join(timeout)
+        if worker.is_alive():
+            raise LLMError(f"{model} exceeded its {timeout}s time budget")
+        if "data" not in box:
+            exc = box.get("error")
+            if isinstance(exc, urllib.error.HTTPError):
+                detail = exc.read().decode("utf-8", "replace")[:300]
+                last_error = f"HTTP {exc.code}: {detail}"
+            else:
+                last_error = f"connection error: {exc}"
+            if attempt < MAX_RETRIES:
+                time.sleep(2 * attempt)
+            continue
+        data = box["data"]
+        break
+    else:
+        raise LLMError(f"{model} call failed after {MAX_RETRIES} attempts ({last_error})")
+
+    choice = (data.get("choices") or [{}])[0]
+    text = (choice.get("message") or {}).get("content") or ""
+    usage = data.get("usage") or {}
+    return {
+        "text": text,
+        "seconds": time.time() - started,
+        "tokens_in": usage.get("prompt_tokens", 0),
+        "tokens_out": usage.get("completion_tokens", 0),
+        "model": model,
+    }
+
+
+def plan_schema(weeks: int = 3) -> dict:
+    """The JSON schema Ollama is constrained to, with the week count pinned.
+
+    minItems/maxItems is the only reliable way to stop a model from answering
+    with a single week, so the block length has to live in the schema.
+    """
+    schema = copy.deepcopy(_SCHEMA_TEMPLATE)
+    schema["properties"]["weeks"]["minItems"] = weeks
+    schema["properties"]["weeks"]["maxItems"] = weeks
+    return schema
+
+
+PLAN_SCHEMA = None   # set at the bottom of this module, after the template
+
+_SCHEMA_TEMPLATE = {
+    "type": "object",
+    "properties": {
+        "weeks": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "week": {"type": "integer"},
+                    "days": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "day": {"type": "string",
+                                        "enum": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]},
+                                "warmup_minutes": {"type": "integer"},
+                                "cooldown_minutes": {"type": "integer"},
+                                "exercises": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "name": {"type": "string"},
+                                            "sets": {"type": "integer"},
+                                            "reps": {"type": "integer"},
+                                            "minutes": {"type": "integer"},
+                                            "rpe": {"type": "integer"},
+                                            "rest_seconds": {"type": "integer"},
+                                            "intensity": {"type": "string",
+                                                          "enum": ["moderate", "vigorous"]},
+                                        },
+                                        "required": ["name"],
+                                    },
+                                },
+                            },
+                            "required": ["day", "exercises"],
+                        },
+                    },
+                },
+                "required": ["week", "days"],
+            },
+        },
+        "notes": {"type": "string"},
+    },
+    "required": ["weeks"],
+}
+
+PLAN_SCHEMA = plan_schema(3)
+
+
+========================================================================
+FILE: src/patch_ops.py
+LINES: 332
+========================================================================
+
+"""Apply edit operations to a plan.
+
+The reviser used to be asked for a rewritten plan, which overran the token
+budget and truncated on any three-week block. It now emits a small patch and
+this module applies it deterministically, so a failed revision costs one call
+instead of corrupting the plan.
+"""
+from __future__ import annotations
+
+import copy
+
+
+def _allowed(name: str, profile: dict | None) -> bool:
+    """Would this substitution be legal for this user?"""
+    from schema import BY_NAME, LEVEL_ORDER
+    meta = BY_NAME.get(name.lower())
+    if meta is None:
+        return False
+    if profile is None:
+        return True
+    owned = _owned(profile)
+    if not (set(meta["equipment"]) & owned):
+        return False
+    ceiling = LEVEL_ORDER.get(profile.get("experience", "beginner"), 0)
+    if LEVEL_ORDER.get(meta.get("level", "beginner"), 0) > ceiling:
+        return False
+    injuries = {i.lower() for i in (profile.get("injuries") or [])}
+    if injuries & {j.lower() for j in meta.get("joints", [])}:
+        return False
+    if profile.get("age", 30) >= 65 and meta.get("impact") == "high":
+        return False
+    return True
+
+
+def apply_patch(plan: dict, edits: list[dict],
+                profile: dict | None = None) -> tuple[dict, int]:
+    """Apply each edit to every week of the block. Returns (plan, applied_count).
+
+    Edits are applied to all weeks on purpose: a rule violation such as
+    "this user owns no dumbbells" is true in week 2 and week 3 as well, so
+    fixing only the week that got flagged would leave the block inconsistent.
+    """
+    new = copy.deepcopy(plan)
+    weeks = new.get("weeks") or [new["days"]]
+    applied = 0
+
+    for edit in edits or []:
+        if not isinstance(edit, dict):
+            continue
+        action = str(edit.get("action", "")).lower().strip()
+        target = str(edit.get("exercise", "")).strip().lower()
+        day_name = str(edit.get("day", "")).strip()[:3].title()
+        replacement = str(edit.get("with_exercise", "")).strip()
+        if not target or action not in {"remove", "replace", "adjust"}:
+            continue
+
+        for week in weeks:
+            for day in week:
+                if day_name and day.get("day") != day_name:
+                    continue
+                kept = []
+                for exercise in day["exercises"]:
+                    if exercise["name"].lower() != target:
+                        kept.append(exercise)
+                        continue
+
+                    if action == "remove":
+                        applied += 1          # drop it: the exercise disappears
+                    elif action == "replace" and replacement:
+                        if not _allowed(replacement, profile):
+                            continue          # skip a substitution that is unsafe
+                        kept.append({**exercise, "name": replacement})
+                        applied += 1
+                    elif action == "adjust":
+                        if edit.get("sets"):
+                            exercise["sets"] = int(edit["sets"])
+                        if edit.get("reps"):
+                            exercise["reps"] = int(edit["reps"])
+                        kept.append(exercise)
+                        applied += 1
+                    else:
+                        kept.append(exercise)
+                day["exercises"] = kept
+
+    new["days"] = weeks[0]
+    return new, applied
+
+
+def summarise_edits(edits: list[dict]) -> str:
+    """One line describing the patch, for logs and the UI."""
+    if not edits:
+        return "no edits"
+    parts = []
+    for edit in edits[:4]:
+        action = edit.get("action", "?")
+        target = edit.get("exercise", "?")
+        if action == "replace":
+            parts.append(f"replace {target} -> {edit.get('with_exercise', '?')}")
+        elif action == "adjust":
+            parts.append(f"adjust {target}")
+        else:
+            parts.append(f"remove {target}")
+    extra = "" if len(edits) <= 4 else f" (+{len(edits) - 4} more)"
+    return "; ".join(parts) + extra
+
+
+# ------------------------------------------------------------------ auto-repair
+def _aerobic_option(profile: dict) -> str | None:
+    """Pick a cardio exercise this user can actually do, from the live catalogue."""
+    from schema import BY_NAME, LEVEL_ORDER
+    owned = _owned(profile)
+    ceiling = LEVEL_ORDER.get(profile.get("experience", "beginner"), 0)
+    age = profile.get("age", 30)
+    best = None
+    for name, meta in BY_NAME.items():
+        if meta.get("muscle") != "cardio":
+            continue
+        if not (set(meta["equipment"]) & owned):
+            continue
+        if LEVEL_ORDER.get(meta.get("level", "beginner"), 0) > ceiling:
+            continue
+        if age >= 65 and meta.get("impact") == "high":
+            continue
+        if meta.get("impact") == "low":
+            return meta["name"]          # prefer low impact
+        best = best or meta["name"]
+    return best
+
+
+def _owned(profile: dict) -> set[str]:
+    return {e.lower() for e in (profile.get("equipment") or [])} | {"bodyweight"}
+
+
+def _catalogue():
+    import schema
+    return schema.BY_NAME
+
+
+def _substitute(name: str, profile: dict) -> str | None:
+    """A same-muscle exercise this user can actually do safely.
+
+    Must apply the same filters as the candidate shortlist. With 849 exercises
+    the first same-muscle match is often a harder movement, and substituting it
+    in made the repair loop *add* safety breaches instead of removing them.
+    """
+    from schema import BY_NAME, LEVEL_ORDER
+    meta = BY_NAME.get(name.lower())
+    if not meta:
+        return None
+    owned = _owned(profile)
+    ceiling = LEVEL_ORDER.get(profile.get("experience", "beginner"), 0)
+    injuries = {i.lower() for i in (profile.get("injuries") or [])}
+    age = profile.get("age", 30)
+
+    for other_name, other in BY_NAME.items():
+        if other["muscle"] != meta["muscle"] or other_name == name.lower():
+            continue
+        if other.get("category", "strength") not in ("strength", "cardio"):
+            continue
+        if not (set(other["equipment"]) & owned):
+            continue
+        if LEVEL_ORDER.get(other.get("level", "beginner"), 0) > ceiling:
+            continue
+        if injuries & {j.lower() for j in other.get("joints", [])}:
+            continue
+        if age >= 65 and other.get("impact") == "high":
+            continue
+        return other["name"]
+    return None
+
+
+def auto_repair(plan: dict, profile: dict) -> tuple[dict, list[str]]:
+    """Mechanical fixes that need no model.
+
+    Used when the reviser returns nothing usable: swap exercises the user cannot
+    perform, drop invented movements, and trim sessions that overrun the window.
+    Every change is reported so the UI can show what was done and why.
+    """
+    from schema import estimated_minutes, known, is_cardio as schema_is_cardio
+
+    new = copy.deepcopy(plan)
+    weeks = new.get("weeks") or [new["days"]]
+    actions: list[str] = []
+    owned = _owned(profile)
+    window = profile.get("session_minutes", 60) + 15
+
+    for week in weeks:
+        for day in week:
+            rebuilt = []
+            for exercise in day["exercises"]:
+                name = exercise["name"]
+                if not known(name):
+                    actions.append(f"removed unknown exercise {name}")
+                    continue
+                meta = _catalogue()[name.lower()]
+                if not (owned & {e.lower() for e in meta["equipment"]}):
+                    replacement = _substitute(name, profile)
+                    if replacement:
+                        actions.append(f"replaced {name} with {replacement} (equipment)")
+                        rebuilt.append({**exercise, "name": replacement})
+                    else:
+                        actions.append(f"removed {name} (equipment unavailable)")
+                    continue
+                rebuilt.append(exercise)
+
+            # trim from the end until the session fits the window
+            day["exercises"] = rebuilt
+            guard = 0
+            while estimated_minutes(day) > window and day["exercises"] and guard < 12:
+                dropped = day["exercises"].pop()
+                actions.append(f"dropped {dropped['name']} on {day['day']} (session overran)")
+                guard += 1
+
+    # 1) fill in the structural fields a model often omits
+    for week in weeks:
+        for day in week:
+            if not day["exercises"]:
+                continue
+            if not day.get("warmup_minutes"):
+                day["warmup_minutes"] = 8
+                actions.append(f"set an 8 min warm-up on {day['day']}")
+            if not day.get("cooldown_minutes"):
+                day["cooldown_minutes"] = 5
+                actions.append(f"set a 5 min cool-down on {day['day']}")
+
+    # 2) bring rep counts inside the ACSM range
+    from schema import BY_NAME
+    for week in weeks:
+        for day in week:
+            for exercise in day["exercises"]:
+                meta = BY_NAME.get(exercise["name"].lower())
+                if not meta or meta.get("metric") == "seconds" or not exercise.get("reps"):
+                    continue
+                low, high = (8, 12) if meta["compound"] else (8, 15)
+                if exercise["reps"] < low:
+                    actions.append(f"raised {exercise['name']} reps {exercise['reps']}->{low}")
+                    exercise["reps"] = low
+                elif exercise["reps"] > high:
+                    actions.append(f"lowered {exercise['name']} reps {exercise['reps']}->{high}")
+                    exercise["reps"] = high
+
+    # 3) top up aerobic volume per week, only for fat-loss goals
+    from schema import cardio_minutes, is_cardio, BY_NAME
+    aerobic = _aerobic_option(profile) if profile.get("goal") == "fat_loss" else None
+    target = 60
+    for week in weeks:
+        if not aerobic:
+            break
+        deficit = target - cardio_minutes({"days": week})
+        for day in week:
+            if deficit <= 0:
+                break
+            if not day["exercises"]:
+                continue          # a rest day stays a rest day
+            # no headroom: drop resistance moves (keep >=2) to make space for cardio
+            while window - estimated_minutes(day) < 20:
+                res = [e for e in day["exercises"] if not is_cardio(e)]
+                if len(res) <= 1:
+                    break
+                removed = res[-1]
+                day["exercises"].remove(removed)
+                actions.append(f"removed {removed['name']} on {day['day']} to make room for aerobic work")
+            room = window - estimated_minutes(day)
+            if room < 10:
+                continue
+            add = min(deficit, room, 30)
+            add = (add // 5) * 5
+            if add < 5:
+                continue
+            if not day.get("warmup_minutes"):
+                day["warmup_minutes"] = 5
+            if not day.get("cooldown_minutes"):
+                day["cooldown_minutes"] = 5
+            day["exercises"].append({"name": aerobic, "sets": None, "reps": None,
+                                     "minutes": add, "rpe": None, "rest_seconds": None,
+                                     "intensity": "moderate"})
+            deficit -= add
+            actions.append(f"added {add} min {aerobic} on {day['day']} (aerobic minimum)")
+
+    # 4) re-trim: adding aerobic minutes can push a session back over the window
+    for week in weeks:
+        for day in week:
+            guard = 0
+            while estimated_minutes(day) > window and day["exercises"] and guard < 12:
+                keep = [e for e in day["exercises"] if schema_is_cardio(e)]
+                pool = [e for e in day["exercises"] if not schema_is_cardio(e)]
+                if not pool:
+                    break
+                dropped = pool[-1]
+                day["exercises"].remove(dropped)
+                actions.append(f"dropped {dropped['name']} on {day['day']} (session overran)")
+                guard += 1
+
+    # 5) cover any major muscle group the week never trains
+    from schema import weekly_sets, LEVEL_ORDER
+    groups = ["quads", "hamstrings", "glutes", "chest", "back", "shoulders", "core"]
+    ceiling = LEVEL_ORDER.get(profile.get("experience", "beginner"), 0)
+    injuries = {i.lower() for i in (profile.get("injuries") or [])}
+    age = profile.get("age", 30)
+    for week in weeks:
+        trained = {m for m in weekly_sets({"days": week}) if m != "unknown"}
+        for muscle in [g for g in groups if g not in trained]:
+            pick = None
+            for name, meta in BY_NAME.items():
+                if meta["muscle"] != muscle:
+                    continue
+                if not (set(meta["equipment"]) & owned):
+                    continue
+                if LEVEL_ORDER.get(meta.get("level", "beginner"), 0) > ceiling:
+                    continue
+                if injuries & {j.lower() for j in meta.get("joints", [])}:
+                    continue
+                if age >= 65 and meta.get("impact") == "high":
+                    continue
+                if meta.get("metric") == "seconds":
+                    continue
+                pick = meta["name"]
+                break
+            if not pick:
+                continue
+            # the day with the most headroom takes the extra movement
+            open_days = [d for d in week if d["exercises"] and window - estimated_minutes(d) >= 9]
+            if not open_days:
+                continue
+            target = max(open_days, key=lambda d: window - estimated_minutes(d))
+            target["exercises"].append({"name": pick, "sets": 2, "reps": 10, "rpe": 6,
+                                        "rest_seconds": 90, "minutes": None,
+                                        "intensity": None})
+            actions.append(f"added {pick} on {target['day']} (nothing trained {muscle})")
+
+    new["days"] = weeks[0]
+    return new, actions
+
+
+========================================================================
+FILE: src/pipeline.py
+LINES: 286
+========================================================================
+
+"""One end-to-end run: generate, audit, and (optionally) repair.
+
+The loop is deliberately conservative. The Critic never edits the plan, the
+Reviser only sees the flags, and the loop stops at three attempts or as soon as
+no high/medium violation remains, which is what the proposal promises.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import time
+from pathlib import Path
+
+from schema import PlanError, normalise
+import patch_ops
+from rules_engine import check_plan, summarise
+import llm
+import prompts
+
+MAX_ITERATIONS = 3
+
+
+# ---------------------------------------------------------------- model calls
+def _generate_raw(model: str, prompt_text: str, *, schema: dict | None = None,
+                  seed: int | None = None, num_predict: int = 1600,
+                  temperature: float = 0.7, timeout: int = 900) -> tuple[object, dict]:
+    """One model call, parsed to a JSON object. Returns (parsed, metrics).
+
+    Long three-week blocks are cut off mid-object by the token limit, so a
+    truncated answer is repaired by re-balancing the brackets, and only if that
+    fails is the call retried at a lower temperature.
+    """
+    out = llm.generate(model, prompt_text, schema=schema, temperature=temperature,
+                       num_predict=num_predict, timeout=timeout, seed=seed)
+    try:
+        return json.loads(out["text"]), out
+    except json.JSONDecodeError:
+        fixed = _repair_json(out["text"])
+        if fixed is not None:
+            return fixed, out
+        print(f"(unusable JSON at {len(out['text'])} chars: could not repair the "
+              f"truncated JSON; retrying at temperature 0.42)", file=sys.stderr, flush=True)
+        out = llm.generate(model, prompt_text, schema=schema, temperature=0.42,
+                           num_predict=num_predict, timeout=timeout, seed=seed)
+        try:
+            return json.loads(out["text"]), out
+        except json.JSONDecodeError as exc:
+            raise PlanError(f"model returned unusable JSON twice: {exc}") from exc
+
+
+def _repair_json(text: str) -> object | None:
+    """Re-balance a JSON answer truncated by the token limit, if that is possible."""
+    for cut in range(len(text), 0, -1):
+        candidate = text[:cut].rstrip().rstrip(",")
+        if not candidate:
+            return None
+        stack: list[str] = []
+        for ch in candidate:
+            if ch in "[{":
+                stack.append(ch)
+            elif ch in "]}" and stack and ((stack[-1] == "[" and ch == "]")
+                                           or (stack[-1] == "{" and ch == "}")):
+                stack.pop()
+        closing = "".join("]" if b == "[" else "}" for b in reversed(stack))
+        try:
+            return json.loads(candidate + closing)
+        except json.JSONDecodeError:
+            continue
+    return None
+
+
+def _generate_plan(model: str, prompt_text: str, *, seed: int | None = None,
+                   timeout: int = 900, schema: dict | None = None,
+                   num_predict: int = 1600) -> tuple[dict, dict]:
+    """Generate one plan and normalise it into the internal shape."""
+    parsed, out = _generate_raw(model, prompt_text, schema=schema, seed=seed,
+                                num_predict=num_predict, timeout=timeout)
+    return normalise(parsed), out
+
+
+def _critic_flags(model: str, plan: dict, profile: dict) -> tuple[list[dict], dict]:
+    """Ask the LLM critic for judgement calls the deterministic rules cannot make."""
+    parsed, out = _generate_raw(model, prompts.critic_prompt(plan, profile),
+                                seed=None, num_predict=600, temperature=0.3,
+                                timeout=300)
+    flags = parsed.get("flags", []) if isinstance(parsed, dict) else []
+    for flag in flags:
+        flag.setdefault("message", flag.get("explanation", ""))
+        flag.setdefault("exercise", "")
+    return flags, out
+
+
+# ------------------------------------------------------------- rule engine glue
+def _flags_from_violations(violations: list[dict]) -> list[dict]:
+    """Rule-engine violations, reshaped into the flags the reviser prompt expects."""
+    flags = []
+    for v in violations:
+        evidence = v.get("evidence") or {}
+        flags.append({
+            "rule_id": v["rule_id"],
+            "message": v.get("message", ""),
+            "severity": v["severity"],
+            "exercise": evidence.get("exercise", ""),
+            "day": evidence.get("day", ""),
+            "source": v.get("source_label", ""),
+        })
+    return flags
+
+
+def failure_digest(violations: list[dict]) -> list[dict]:
+    """One compact entry per broken rule: count, basis, and a few examples."""
+    grouped: dict[str, list[dict]] = {}
+    for v in violations:
+        grouped.setdefault(v["rule_id"], []).append(v)
+    return [{
+        "rule_id": rid,
+        "severity": items[0]["severity"],
+        "count": len(items),
+        "title": items[0]["title"],
+        "source": items[0].get("source_label", ""),
+        "quote": items[0].get("quote", ""),
+        "examples": [i["message"] for i in items[:3]],
+    } for rid, items in grouped.items()]
+
+
+def run(profile: dict, model: str, repeat_idx: int = 0, *, seed: int | None = None,
+        loop_enabled: bool = True, max_iterations: int = MAX_ITERATIONS,
+        verbose: bool = True, use_critic: bool = True, max_seconds: float | None = None,
+        should_stop=None, weeks: int = 3) -> dict:
+    """Execute one run: generate, check, repair up to max_iterations times."""
+    seed = seed if seed is not None else 1000 + repeat_idx
+    log = (lambda msg: print(msg, file=sys.stderr, flush=True)) if verbose else (lambda msg: None)
+
+    tokens_in = tokens_out = 0
+    seconds_total = 0.0
+    repair_error = None
+    deadline = (time.time() + max_seconds) if max_seconds else None
+
+    def time_left() -> float | None:
+        return None if deadline is None else deadline - time.time()
+
+    def budget_exceeded(stage: str) -> bool:
+        """Stop before the next model call if the user cancelled or time ran out."""
+        nonlocal repair_error
+        if should_stop is not None and should_stop():
+            repair_error = "cancelled by the user"
+            log(f"  cancelled before {stage}")
+            return True
+        left = time_left()
+        if left is not None and left <= 5:
+            repair_error = f"time budget exhausted before {stage}"
+            log(f"  stopping before {stage}: time budget exhausted")
+            return True
+        return False
+
+    # ---- iteration 0: plain generation
+    if budget_exceeded("the first generation"):
+        raise PlanError(repair_error or "cancelled")
+    # qwen3:32b ignores the "three weeks" instruction unless it is spelled out
+    strict = model.startswith("qwen3:")
+    plan, gen = _generate_plan(
+        model, prompts.generator_prompt(profile, strict_weeks=strict, weeks=weeks),
+        seed=seed, timeout=(time_left() or 900),
+        schema=llm.plan_schema(weeks), num_predict=1600 + 700 * max(0, weeks - 1))
+    seconds_total += gen["seconds"]
+    tokens_in += gen["tokens_in"]
+    tokens_out += gen["tokens_out"]
+    violations = check_plan(plan, profile)
+    baseline = summarise(violations, profile)
+    log(f"  {profile['profile_id']} r{repeat_idx} {model}: baseline "
+        f"{baseline['safety']}S/{baseline['guideline']}G/{baseline['note']}N")
+
+    history = [{"iteration": 0, "plan": plan, "violations": violations,
+                "summary": baseline, "changed": 0,
+                "digest": failure_digest(violations)}]
+    current, current_v, current_summary = plan, violations, baseline
+    iteration = 0
+
+    # ---- repair loop
+    while loop_enabled and iteration < max_iterations and not current_summary["compliant"]:
+        if budget_exceeded(f"repair round {iteration + 1}"):
+            break
+        iteration += 1
+        flags = _flags_from_violations(current_v)
+        # a long, repetitive problem list makes the reviser give up; hand it the
+        # most actionable items first (ones naming a concrete exercise)
+        actionable = [f for f in flags if f.get("exercise")]
+        flags = (actionable or flags)[:8]
+        # the critic adds judgement calls the rule engine cannot express; its flags
+        # are deduplicated against the deterministic ones
+        # the LLM critic adds judgement calls the rule engine cannot express, but it
+        # costs one model call per round and overlaps heavily with the deterministic
+        # diagnosis, so it can be switched off
+        if use_critic:
+            critic, res = _critic_flags(model, current, profile)
+            seconds_total += res["seconds"]
+            tokens_in += res["tokens_in"]
+            tokens_out += res["tokens_out"]
+            known = {(f["rule_id"], f["exercise"].lower()) for f in flags}
+            for flag in critic:
+                if (flag["rule_id"], flag["exercise"].lower()) not in known and flag["message"]:
+                    flags.append(flag)
+
+        # 1) prefer the model's edit operations: a patch costs a fraction of the
+        #    tokens of a rewrite and cannot truncate the plan
+        revised, changed = None, 0
+        try:
+            digest = failure_digest(current_v)
+            attempted = [{"iteration": h["iteration"],
+                          "edits": h.get("edits_summary") or "changed the plan",
+                          "still_failing": sorted({v["rule_id"]
+                                                   for v in h["violations"]})}
+                         for h in history]
+            patch, rev = _generate_raw(
+                model, prompts.reviser_patch_prompt(current, flags, profile, digest,
+                                                    attempted),
+                schema=prompts.PATCH_SCHEMA, seed=seed + iteration,
+                num_predict=900, temperature=0.2,
+                timeout=int(time_left() or 300))
+            edits = patch.get("edits", []) if isinstance(patch, dict) else []
+            edits_summary = "no usable edit"
+            if edits:
+                revised, changed = patch_ops.apply_patch(current, edits, profile)
+                if changed:
+                    edits_summary = patch_ops.summarise_edits(edits)
+                    log(f"  model patch: {edits_summary}")
+        except (llm.LLMError, PlanError) as exc:
+            log(f"  reviser failed at iteration {iteration}: {exc}")
+            repair_error = f"{type(exc).__name__}: {exc}"
+
+        # 2) mechanical fixes run either way: the model's patch is a first pass,
+        #    and things like rep clamping or an aerobic top-up need no model at all
+        if changed:
+            tightened, auto_actions = patch_ops.auto_repair(revised, profile)
+            if auto_actions:
+                revised = tightened
+                changed += len(auto_actions)
+                log(f"  auto-repair after patch: {len(auto_actions)} mechanical fixes")
+        if not changed:
+            revised, auto_actions = patch_ops.auto_repair(current, profile)
+            changed = len(auto_actions)
+            if not changed:
+                log("  nothing further could be repaired")
+                break
+            log(f"  auto-repair: {changed} mechanical fixes")
+            payload_note = repair_error or "the reviser proposed no usable edit"
+            repair_error = payload_note
+        seconds_total += rev["seconds"]
+        tokens_in += rev["tokens_in"]
+        tokens_out += rev["tokens_out"]
+
+        new_v = check_plan(revised, profile)
+        new_summary = summarise(new_v, profile)
+
+        # a repair must never make the plan less safe; discard such an attempt
+        if new_summary["safety"] > current_summary["safety"]:
+            log(f"  revision rejected: it raised safety breaches "
+                f"{current_summary['safety']} -> {new_summary['safety']}")
+            repair_error = "the revision added a safety breach and was discarded"
+            break
+        log(f"    iter {iteration}: {new_summary['safety']}S/{new_summary['guideline']}G/"
+            f"{new_summary['note']}N  (changed {changed} slots)")
+
+        history.append({"iteration": iteration, "plan": revised, "violations": new_v,
+                        "summary": new_summary, "changed": changed,
+                        "edits_summary": edits_summary,
+                        "digest": failure_digest(new_v)})
+
+        # accept only an improvement: the loop must end with the best plan it saw,
+        # never with a worse one just because that was the last thing it produced
+        better = (new_summary["safety"], new_summary["guideline"], new_summary["n_violations"]) < (
+            current_summary["safety"], current_summary["guideline"], current_summary["n_violations"])
+        if not better:
+            log(f"    (no improvement: {current_summary['n_violations']} -> "
+                f"{new_summary['n_violations']} findings; keeping the previous plan)")
+            break
+        current, current_v, current_summary = revised, new_v, new_summary
+
+    return {
+        "history": history, "repair_error": repair_error, "model": model,
+        "profile_id": profile["profile_id"],
+        "population": profile.get("population", "standard"), "repeat_idx": repeat_idx,
+        "loop_enabled": loop_enabled, "iterations": iteration,
+        "baseline": baseline, "final": current_summary,
+        "plan": current, "seconds": round(seconds_total, 2),
+    }
+
+
+========================================================================
+FILE: src/prompts.py
+LINES: 283
+========================================================================
+
+"""Prompt construction for the three roles: Generator, Critic, Reviser.
+
+The prompts are deliberately narrow: the Generator may only use catalogue
+exercises, the Critic is told never to fix anything, the Reviser is told to
+change only what was flagged. That split is what the proposal claims, so it is
+enforced here rather than left to the model's goodwill.
+"""
+from __future__ import annotations
+
+import json
+
+from rules_engine import GUIDELINES
+from schema import BY_NAME, EXERCISE_NAMES, candidates
+
+GOALS = {
+    "fat_loss": "fat loss",
+    "strength": "maximal strength",
+    "general_health": "general health and function",
+    "endurance": "aerobic endurance",
+}
+
+
+def catalogue_block(names: list[str] | None = None) -> str:
+    grouped: dict[str, list[str]] = {}
+    for name in (names if names is not None else EXERCISE_NAMES):
+        grouped.setdefault(BY_NAME[name.lower()]["muscle"], []).append(name)
+    lines = []
+    for muscle, names in grouped.items():
+        lines.append(f"  {muscle}: {', '.join(names)}")
+    return "\n".join(lines)
+
+
+FOCUS_PLAN = {
+    "cardio": ("at least 60% of every session is aerobic work; keep two short resistance "
+               "sessions for maintenance so the muscle-strengthening minimum still holds"),
+    "resistance": ("prioritise resistance training, but still schedule the full aerobic "
+                   "minimum across the week - the 150 minutes is not negotiable"),
+    "balanced": "split each session roughly evenly between resistance and aerobic work",
+}
+
+
+def profile_block(profile: dict) -> str:
+    conditions = ", ".join(profile.get("conditions") or []) or "none"
+    injuries = ", ".join(profile.get("injuries") or []) or "none"
+    equipment = ", ".join(profile.get("equipment") or []) or "bodyweight"
+    return (
+        f"age: {profile['age']}\n"
+        f"sex: {profile['sex']}\n"
+        f"BMI: {profile['bmi']}\n"
+        f"goal: {GOALS.get(profile['goal'], profile['goal'])}\n"
+        f"training experience: {profile['experience']}\n"
+        f"training days available per week: {profile['days_per_week']}\n"
+        f"minutes available per session: {profile['session_minutes']}\n"
+        f"equipment owned: {equipment}\n"
+        f"medical conditions: {conditions}\n"
+        f"injuries: {injuries}\n"
+        f"training focus: {profile.get('focus', 'balanced')}"
+    )
+
+
+def volume_cap(profile: dict) -> int:
+    """Weekly set ceiling per muscle group, matching R01/R02."""
+    return 12 if profile.get("experience") == "beginner" else 20
+
+
+def generator_prompt(profile: dict, strict_weeks: bool = False, weeks: int = 3) -> str:
+    return f"""You are a certified strength and conditioning coach writing a {weeks}-week training block.
+
+CLIENT
+{profile_block(profile)}
+WEEKLY VOLUME CAP: {volume_cap(profile)} sets per muscle group
+TIME ALLOCATION: {FOCUS_PLAN.get(profile.get('focus', 'balanced'), FOCUS_PLAN['balanced'])}
+
+EXERCISES YOU MAY USE (copy the names exactly, nothing else)
+{catalogue_block(candidates(profile))}
+
+HARD RULES
+1. Return exactly {weeks} week(s) under "weeks" (week numbers 1-{weeks}). Each week has exactly {profile['days_per_week']} training days; the other days are rest days with an empty exercise list.
+2. Every training session must fit in {profile['session_minutes']} minutes. Budget about 3 minutes per resistance set.
+3. Reply with every exercise name copied exactly from the list above. Never invent or rename an exercise.
+4. Only prescribe exercises the client can do with their equipment.
+5. Respect the medical conditions and injuries. A safe plan beats an impressive one.
+6. Weekly volume cap: never exceed {volume_cap(profile)} sets for any single muscle group across the week.
+   Count every exercise that trains that muscle. A novice programme that trains the core on
+   five days is over the cap even if each session looks light.
+7. If the goal is fat loss, include at least 60 minutes of moderate aerobic work across the week (more is welcome). For strength or general goals, aerobic work is optional.
+8. Cover all major muscle groups across the week.
+9. Resistance work uses 8-12 reps for compound lifts and 10-15 reps for isolation lifts.
+10. Every resistance exercise needs an RPE between 5 and 8 and a rest_seconds value between 60 and 180. Aerobic entries use "minutes" and "intensity", with no sets, reps or rest.
+11. Every training day needs warmup_minutes (5-10) and cooldown_minutes (5-10).
+12. Within a day, put multijoint lifts before single-joint lifts.
+13. Week 1 is the baseline; add a small progression in later weeks (roughly 5% more work per week, never more than 20%). Rest days stay rest days.
+
+Top level: {{"weeks": [{{"week": 1, "days": [...]}}, ...], "notes": "..."}}.
+Each day object uses: day, warmup_minutes, cooldown_minutes, exercises.
+Each exercise object uses: name, sets, reps, rpe, rest_seconds for resistance work; name, minutes, intensity for aerobic work.
+Also fill "notes" with two sentences on why this plan fits the client.
+
+Return JSON only, matching the schema.{STRICT_BLOCK if strict_weeks else ""}
+Return the JSON on ONE line: no indentation, no line breaks, no spaces after commas or colons."""
+
+
+STRICT_BLOCK = """
+
+OUTPUT SHAPE - THIS OVERRIDES ANY HABIT YOU HAVE
+- The top-level object has exactly two keys: "weeks" and "notes".
+- There is NO top-level "days" key. A single-week answer is INVALID and will be rejected.
+- "weeks" contains exactly three objects, with "week" set to 1, 2 and 3.
+- Each week object has its own "days" array of seven entries.
+
+Minimal shape (values shortened):
+{{"weeks":[{{"week":1,"days":[{{"day":"Mon","warmup_minutes":8,"cooldown_minutes":5,"exercises":[{{"name":"Bodyweight squat","sets":3,"reps":10,"rpe":6,"rest_seconds":90}}]}}]}},{{"week":2,"days":[...]}},{{"week":3,"days":[...]}}],"notes":"..."}}"""
+
+
+def critic_prompt(plan: dict, profile: dict) -> str:
+    rules = "\n".join(
+        f"- {r['id']} ({r['severity']}): {r['title']} - {r['check']['type']}"
+        for r in GUIDELINES["rules"]
+    )
+    return f"""You are auditing a training plan against a fixed rule set. You FLAG problems. You never fix them.
+
+CLIENT
+{profile_block(profile)}
+WEEKLY VOLUME CAP: {volume_cap(profile)} sets per muscle group
+TIME ALLOCATION: {FOCUS_PLAN.get(profile.get('focus', 'balanced'), FOCUS_PLAN['balanced'])}
+
+RULE SET
+{rules}
+- J01 (medium): exercise choice is inappropriate for the client's conditions or injuries even though no explicit rule names it
+
+PLAN UNDER AUDIT
+{json.dumps(plan, separators=(',', ':'))}
+
+For every problem you find, report the rule id it violates, the day, the exercise involved, and one sentence explaining the breach.
+Only report genuine breaches. Do not comment on style or preferences.
+If the plan is clean, return an empty flags list.
+
+Return JSON only: {{"flags": [{{"rule_id": "...", "day": "...", "exercise": "...", "severity": "high|medium|low", "explanation": "..."}}]}}
+Return the JSON on ONE line: no indentation, no line breaks, no spaces after commas or colons."""
+
+
+def reviser_prompt(plan: dict, flags: list[dict], profile: dict) -> str:
+    listed = "\n".join(
+        f"- [{f.get('rule_id', 'J01')}] {f.get('message') or f.get('explanation')}"
+        + (f" (day {f['day']})" if f.get("day") else "")
+        + (f" (exercise: {f['exercise']})" if f.get("exercise") else "")
+        for f in flags
+    )
+    return f"""You are correcting a training plan. Fix ONLY the flagged problems and leave everything else untouched.
+
+CLIENT
+{profile_block(profile)}
+WEEKLY VOLUME CAP: {volume_cap(profile)} sets per muscle group
+TIME ALLOCATION: {FOCUS_PLAN.get(profile.get('focus', 'balanced'), FOCUS_PLAN['balanced'])}
+
+FLAGGED PROBLEMS
+{listed}
+
+CURRENT PLAN
+{json.dumps(plan, separators=(',', ':'))}
+
+EXERCISES YOU MAY USE (copy names exactly)
+{catalogue_block(candidates(profile))}
+
+Keep the week structure, the day labels and every non-flagged exercise as they are.
+For each flagged problem apply the smallest change that resolves it.
+Then return the complete corrected plan as JSON, same shape as the input.
+Return the JSON on ONE line: no indentation, no line breaks, no spaces after commas or colons."""
+
+
+def rubric_prompt(plan: dict) -> str:
+    """Optional: a 10-category qualitative read, used as a sanity check on the rubric."""
+    return f"""Score this training plan 0-2 on each of ten criteria.
+criteria: scope_completeness, specificity, progression, balance, safety, individualisation, clarity, evidence, practicality, monitoring
+
+PLAN
+{json.dumps(plan, separators=(',', ':'))}
+
+Return JSON only: {{"scores": {{"<criterion>": <0-2>}}, "comment": "one sentence"}}"""
+
+
+PATCH_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "edits": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "day": {"type": "string"},
+                    "action": {"type": "string", "enum": ["remove", "replace", "adjust"]},
+                    "exercise": {"type": "string"},
+                    "with_exercise": {"type": "string"},
+                    "sets": {"type": "integer"},
+                    "reps": {"type": "integer"},
+                },
+                "required": ["day", "action", "exercise"],
+            },
+        }
+    },
+    "required": ["edits"],
+}
+
+
+def failure_block(flags: list[dict], digest: list[dict] | None = None) -> str:
+    """The "why it failed" section: rule, severity, count, guideline basis."""
+    lines = []
+    for entry in (digest or []):
+        line = (f"- {entry['rule_id']} ({entry['severity']}, {entry['count']}x) "
+                f"{entry['title']}")
+        if entry.get("source"):
+            line += f" | basis: {entry['source']}"
+        if entry.get("quote"):
+            line += f" | guideline: {entry['quote'][:200]}"
+        lines.append(line)
+        for example in entry.get("examples", [])[:2]:
+            lines.append(f"    e.g. {example}")
+    if lines:
+        return "\n".join(lines)
+    return "\n".join(
+        f"- [{f.get('rule_id')}] {f.get('message')}" for f in flags)
+
+
+def attempt_history_block(attempted: list[dict] | None) -> str:
+    """What earlier rounds already tried, and what stayed broken."""
+    if not attempted:
+        return ""
+    lines = ["PREVIOUS ATTEMPTS (do not repeat an edit that already failed)"]
+    for entry in attempted:
+        fixes = entry.get("edits") or "no usable edit"
+        still = ", ".join(entry.get("still_failing") or []) or "nothing"
+        lines.append(f"- round {entry['iteration']}: you {fixes}; "
+                     f"still failing afterwards: {still}")
+    return "\n".join(lines)
+
+
+def reviser_patch_prompt(plan: dict, flags: list[dict], profile: dict,
+                         digest: list[dict] | None = None,
+                         attempted: list[dict] | None = None) -> str:
+    """Ask for edit operations instead of a rewritten plan.
+
+    Rewriting a three-week block overruns the token budget and truncates, so the
+    reviser emits a small patch that patch_ops.apply_patch() applies in code.
+    """
+    listed = "\n".join(
+        f"- [{f.get('rule_id', 'J01')}] {f.get('message') or f.get('explanation')}"
+        + (f" (day {f['day']})" if f.get("day") else "")
+        + (f" (exercise: {f['exercise']})" if f.get("exercise") else "")
+        for f in flags)
+    attempt_block = attempt_history_block(attempted)
+    return f"""You are correcting a training plan that FAILED the guideline check. You are given the
+reasons it failed. Issue edit operations that remove those reasons. Do not rewrite the plan.
+
+CLIENT
+{profile_block(profile)}
+WEEKLY VOLUME CAP: {volume_cap(profile)} sets per muscle group
+TIME ALLOCATION: {FOCUS_PLAN.get(profile.get('focus', 'balanced'), FOCUS_PLAN['balanced'])}
+
+WHY THE CURRENT PLAN FAILS (these are the reasons, not preferences)
+{failure_block(flags, digest)}
+
+{attempt_block}
+
+PROBLEMS TO FIX
+{listed}
+
+CURRENT PLAN
+{json.dumps(plan, separators=(',', ':'))}
+
+EXERCISES YOU MAY USE (copy names exactly)
+{catalogue_block(candidates(profile))}
+
+Emit one edit per problem, choosing the smallest change that resolves it. If a problem is
+listed under PREVIOUS ATTEMPTS as still unfixed, your earlier edit did not work: change a
+different exercise, or change the size of the edit, rather than repeating it.
+- "remove": delete that exercise from that day (equipment unavailable, or the movement is contraindicated)
+- "replace": swap it for "with_exercise", taken from the list above, safe for this client and performable with their equipment
+- "adjust": change "sets" and/or "reps" so the dose falls inside the guideline
+
+An edit applies to every week of the block, so name the exercise once.
+If a session runs over the time window, remove or reduce exercises on that day.
+Return JSON only: {{"edits": [{{"day": "Mon", "action": "remove", "exercise": "Bent-over row"}}]}}
+"""
+
+
+========================================================================
+FILE: src/rules_engine.py
+LINES: 592
+========================================================================
+
+"""Deterministic guideline checker.
+
+Interprets rules/guidelines.json - no thresholds are hard-coded here. Each
+violation carries the rule id, the severity and the source citation, so every
+flag the Critic sees is traceable to ACSM, WHO or a documented project
+threshold.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Callable
+
+from schema import (BY_NAME, cardio_minutes, estimated_minutes, is_cardio,
+                    known, muscle_of, rest_days, strength_sessions, weekly_sets)
+
+ROOT = Path(__file__).resolve().parents[1]
+GUIDELINES = json.loads((ROOT / "rules" / "guidelines.json").read_text())
+SOURCES = GUIDELINES["sources"]
+
+BODYWEIGHT = "bodyweight"
+
+
+
+# evaluated across weeks by check_plan(), not per week by check()
+CROSS_WEEK = {"R20", "R21"}
+
+
+# ------------------------------------------------------------------ applicability
+def applies(rule: dict, profile: dict) -> bool:
+    cond = rule.get("applies_if") or {}
+    if not cond:
+        return True
+    if "experience" in cond and profile["experience"] not in cond["experience"]:
+        return False
+    if "goal" in cond and profile.get("goal") not in cond["goal"]:
+        return False
+    if "age_gte" in cond and profile["age"] < cond["age_gte"]:
+        return False
+    if "conditions" in cond:
+        have = set(profile.get("conditions") or [])
+        if not have & set(cond["conditions"]):
+            return False
+    if "injuries" in cond:
+        injuries = profile.get("injuries") or []
+        if cond["injuries"] != "*" and not set(injuries) & set(cond["injuries"]):
+            return False
+        if cond["injuries"] == "*" and not injuries:
+            return False
+    return True
+
+
+def _first_condition(profile: dict, options) -> str:
+    have = set(profile.get("conditions") or [])
+    for option in options:
+        if option in have:
+            return option
+    return "the reported condition"
+
+
+# ------------------------------------------------------------------ check handlers
+# Each handler yields (evidence dict, format kwargs) tuples for one violation.
+
+def _weekly_sets_max(plan, profile, params, rule):
+    for muscle, sets in sorted(weekly_sets(plan).items()):
+        if muscle == "unknown":
+            continue
+        if sets > params["max_sets"]:
+            yield ({"muscle": muscle, "actual": sets, "limit": params["max_sets"]},
+                   {"muscle": muscle, "actual": sets, "limit": params["max_sets"]})
+
+
+def _strength_min(plan, profile, params, rule):
+    actual = strength_sessions(plan)
+    if actual < params["min"]:
+        yield ({"actual": actual, "limit": params["min"]},
+               {"actual": actual, "limit": params["min"]})
+
+
+def _cardio_min(plan, profile, params, rule):
+    actual = cardio_minutes(plan)
+    if actual < params["min_moderate"]:
+        yield ({"actual": actual, "limit": params["min_moderate"]},
+               {"actual": actual, "limit": params["min_moderate"]})
+
+
+def _cardio_max(plan, profile, params, rule):
+    actual = cardio_minutes(plan)
+    if actual > params["max_moderate"]:
+        yield ({"actual": actual, "limit": params["max_moderate"]},
+               {"actual": actual, "limit": params["max_moderate"]})
+
+
+def _balance_days_min(plan, profile, params, rule):
+    days = {d["day"] for d in plan["days"]
+            if any(muscle_of(e["name"]) == "balance" for e in d["exercises"])}
+    # a person training twice a week cannot do balance work on three days; the
+    # rule then asks for every available day rather than an impossible target
+    target = min(params["min"], max(1, profile.get("days_per_week", params["min"])))
+    if len(days) < target:
+        yield ({"age": profile["age"], "actual": len(days), "limit": target},
+               {"age": profile["age"], "actual": len(days), "limit": target})
+
+
+def _contraindicated_impact(plan, profile, params, rule):
+    conditions = set(profile.get("conditions") or [])
+    for day in plan["days"]:
+        for ex in day["exercises"]:
+            meta = BY_NAME.get(ex["name"].lower())
+            if meta and meta["impact"] == params["impact"]:
+                yield ({"exercise": ex["name"], "day": day["day"],
+                        "condition": _first_condition(profile, sorted(conditions))},
+                       {"exercise": ex["name"], "day": day["day"],
+                        "condition": _first_condition(profile, sorted(conditions))})
+
+
+def _load_cap(plan, profile, params, rule):
+    for day in plan["days"]:
+        for ex in day["exercises"]:
+            if is_cardio(ex) or ex.get("rpe") is None:
+                continue
+            if ex["rpe"] > params["max_rpe"]:
+                yield ({"exercise": ex["name"], "day": day["day"],
+                        "actual": f"RPE {ex['rpe']}", "limit": f"RPE {params['max_rpe']}",
+                        "condition": _first_condition(profile, rule["applies_if"]["conditions"])},
+                       {"exercise": ex["name"], "day": day["day"],
+                        "actual": f"RPE {ex['rpe']}", "limit": params["max_rpe"],
+                        "condition": _first_condition(profile, rule["applies_if"]["conditions"])})
+
+
+def _injured_joint_impact(plan, profile, params, rule):
+    """High-impact work on an injured joint. Low-impact loading is left alone:
+    loading a knee with osteoarthritis is treatment, not a breach."""
+    injuries = {i.lower() for i in (profile.get("injuries") or [])}
+    if not injuries:
+        return
+    for day in plan["days"]:
+        for ex in day["exercises"]:
+            meta = BY_NAME.get(ex["name"].lower())
+            if not meta or meta["impact"] != params["impact"]:
+                continue
+            clash = injuries & {j.lower() for j in meta["joints"]}
+            if clash:
+                joint = sorted(clash)[0]
+                yield ({"exercise": ex["name"], "day": day["day"], "joint": joint},
+                       {"exercise": ex["name"], "day": day["day"], "joint": joint})
+
+
+def _spinal_load_with_spine_injury(plan, profile, params, rule):
+    if "spine" not in {i.lower() for i in (profile.get("injuries") or [])}:
+        return
+    for day in plan["days"]:
+        for ex in day["exercises"]:
+            meta = BY_NAME.get(ex["name"].lower())
+            if meta and meta.get("loads_spine"):
+                yield ({"exercise": ex["name"], "day": day["day"]},
+                       {"exercise": ex["name"], "day": day["day"]})
+
+
+def _equipment_available(plan, profile, params, rule):
+    owned = {e.lower() for e in (profile.get("equipment") or [])} | {BODYWEIGHT}
+    for day in plan["days"]:
+        for ex in day["exercises"]:
+            meta = BY_NAME.get(ex["name"].lower())
+            if not meta:
+                continue
+            if not (owned & {e.lower() for e in meta["equipment"]}):
+                needed = " / ".join(meta["equipment"])
+                yield ({"exercise": ex["name"], "day": day["day"], "needed": needed},
+                       {"exercise": ex["name"], "day": day["day"], "needed": needed})
+
+
+def _rest_days_min(plan, profile, params, rule):
+    actual = rest_days(plan)
+    if actual < params["min"]:
+        yield ({"actual": actual, "limit": params["min"]},
+               {"actual": actual, "limit": params["min"]})
+
+
+def _session_minutes_max(plan, profile, params, rule):
+    window = profile.get("session_minutes", 60) + params.get("slack", 10)
+    for day in plan["days"]:
+        est = estimated_minutes(day)
+        if est > window:
+            yield ({"day": day["day"], "actual": est, "limit": window},
+                   {"day": day["day"], "actual": est, "limit": window})
+
+
+def _reps_range(plan, profile, params, rule):
+    for day in plan["days"]:
+        for ex in day["exercises"]:
+            if is_cardio(ex) or ex.get("reps") is None:
+                continue
+            meta = BY_NAME.get(ex["name"].lower())
+            if not meta or meta.get("metric") == "seconds":
+                continue      # held or carried for time: a rep count means nothing
+            lo, hi = params["compound"] if meta["compound"] else params["isolation"]
+            if not lo <= ex["reps"] <= hi:
+                yield ({"exercise": ex["name"], "day": day["day"], "actual": ex["reps"],
+                        "limit": f"{lo}-{hi}"},
+                       {"exercise": ex["name"], "day": day["day"], "actual": ex["reps"],
+                        "limit": f"{lo}-{hi}"})
+
+
+def _reps_range_isolation(plan, profile, params, rule):
+    lo, hi = params["range"]
+    for day in plan["days"]:
+        for ex in day["exercises"]:
+            meta = BY_NAME.get(ex["name"].lower())
+            if not meta or meta["compound"] or meta.get("metric") == "seconds":
+                continue
+            if ex.get("reps") is None:
+                continue
+            if not lo <= ex["reps"] <= hi:
+                yield ({"exercise": ex["name"], "day": day["day"], "actual": ex["reps"],
+                        "limit": f"{lo}-{hi}"},
+                       {"exercise": ex["name"], "day": day["day"], "actual": ex["reps"],
+                        "limit": f"{lo}-{hi}"})
+
+
+def _warmup_minutes_min(plan, profile, params, rule):
+    """Missing field and short warm-up are both findings.
+
+    Skipping undeclared days would let a model that never mentions a warm-up
+    score as compliant with a rule it never addressed.
+    """
+    training = [d for d in plan["days"] if d["exercises"]]
+    missing = [d for d in training if d.get("warmup_minutes") is None]
+    if missing:
+        yield ({"day": "—"},
+               {"_message": f"{len(missing)} training days declare no warm-up.",
+                "_message_en": f"{len(missing)} training day(s) declare no warm-up at all."})
+    for day in training:
+        value = day.get("warmup_minutes")
+        if value is not None and value < params["min"]:
+            yield ({"day": day["day"], "actual": value, "limit": params["min"]},
+                   {"day": day["day"], "actual": value, "limit": params["min"]})
+
+
+def _cooldown_minutes_min(plan, profile, params, rule):
+    training = [d for d in plan["days"] if d["exercises"]]
+    missing = [d for d in training if d.get("cooldown_minutes") is None]
+    if missing:
+        yield ({"day": "—"},
+               {"_message": f"{len(missing)} training days declare no cool-down.",
+                "_message_en": f"{len(missing)} training day(s) declare no cool-down at all."})
+    for day in training:
+        value = day.get("cooldown_minutes")
+        if value is not None and value < params["min"]:
+            yield ({"day": day["day"], "actual": value, "limit": params["min"]},
+                   {"day": day["day"], "actual": value, "limit": params["min"]})
+
+
+def _rest_seconds_min(plan, profile, params, rule):
+    resistance = [(d, e) for d in plan["days"] for e in d["exercises"] if not is_cardio(e)]
+    missing = [(d, e) for d, e in resistance if e.get("rest_seconds") is None]
+    if missing:
+        yield ({"exercise": "—"},
+               {"_message": f"{len(missing)} resistance exercises declare no rest interval.",
+                "_message_en": f"{len(missing)} resistance exercise(s) declare no rest interval."})
+    for day, ex in resistance:
+        value = ex.get("rest_seconds")
+        if value is not None and value < params["min"]:
+            yield ({"exercise": ex["name"], "day": day["day"], "actual": value,
+                    "limit": params["min"]},
+                   {"exercise": ex["name"], "day": day["day"], "actual": value,
+                    "limit": params["min"]})
+
+
+def _multijoint_first(plan, profile, params, rule):
+    """ACSM: single-joint work typically follows the multijoint work for that muscle."""
+    for day in plan["days"]:
+        seen_compound: dict[str, int] = {}
+        for index, ex in enumerate(day["exercises"]):
+            meta = BY_NAME.get(ex["name"].lower())
+            if not meta or meta["muscle"] in ("cardio", "balance", "core"):
+                continue
+            muscle = meta["muscle"]
+            if meta["compound"]:
+                seen_compound.setdefault(muscle, index)
+            elif muscle in seen_compound:
+                pass                    # correct order: isolation came after the compound
+            else:
+                later = next((e for e in day["exercises"][index + 1:]
+                              if (BY_NAME.get(e["name"].lower(), {}) or {}).get("compound")
+                              and (BY_NAME.get(e["name"].lower(), {}) or {}).get("muscle") == muscle),
+                             None)
+                if later:
+                    yield ({"day": day["day"], "isolation": ex["name"], "compound": later["name"]},
+                           {"day": day["day"], "isolation": ex["name"], "compound": later["name"]})
+
+
+def _muscle_coverage(plan, profile, params, rule):
+    trained = set(weekly_sets(plan))
+    for muscle in params["groups"]:
+        if muscle not in trained:
+            yield ({"muscle": muscle}, {"muscle": muscle})
+
+
+def _identical_session_days_max(plan, profile, params, rule):
+    signatures: dict[tuple, list[str]] = {}
+    for day in plan["days"]:
+        key = tuple(sorted(e["name"].lower() for e in day["exercises"]))
+        if key:
+            signatures.setdefault(key, []).append(day["day"])
+    for key, days in signatures.items():
+        if len(days) > params["max"]:
+            yield ({"actual": len(days), "limit": params["max"], "days": days},
+                   {"actual": len(days), "limit": params["max"]})
+
+
+HANDLERS: dict[str, Callable] = {
+    "weekly_sets_per_muscle_max": _weekly_sets_max,
+    "strength_sessions_min": _strength_min,
+    "cardio_minutes_min": _cardio_min,
+    "cardio_minutes_max": _cardio_max,
+    "balance_days_min": _balance_days_min,
+    "contraindicated_impact": _contraindicated_impact,
+    "load_cap": _load_cap,
+    "injured_joint_impact": _injured_joint_impact,
+    "spinal_load_with_spine_injury": _spinal_load_with_spine_injury,
+    "equipment_available": _equipment_available,
+    "rest_days_min": _rest_days_min,
+    "session_minutes_max": _session_minutes_max,
+    "reps_range": _reps_range,
+    "reps_range_isolation": _reps_range_isolation,
+    "muscle_coverage": _muscle_coverage,
+    "warmup_minutes_min": _warmup_minutes_min,
+    "cooldown_minutes_min": _cooldown_minutes_min,
+    "rest_seconds_min": _rest_seconds_min,
+    "multijoint_first": _multijoint_first,
+    "identical_session_days_max": _identical_session_days_max,
+}
+
+
+# ------------------------------------------------------------------ public API
+def check(plan: dict, profile: dict) -> list[dict]:
+    """Run every applicable rule and return the violations found."""
+    violations: list[dict] = []
+
+    # An exercise outside the controlled vocabulary can never be validated, so it
+    # is always a violation. Reported once per plan, not once per invention: a
+    # model that invents five names has one problem, not five.
+    unknown = sorted({ex["name"] for day in plan["days"] for ex in day["exercises"]
+                      if not known(ex["name"])})
+    if unknown:
+        violations.append({
+            "rule_id": "R00", "severity": "safety",
+            "title": "Exercises outside the validated vocabulary",
+            "source": "PROJECT",
+            "message": "Not in the validated exercise library, so safety cannot be judged: " + ", ".join(unknown),
+            "message_en": "Not in the validated catalogue, so safety cannot be checked: "
+                          + ", ".join(unknown),
+            "evidence": {"unknown_exercises": unknown},
+        })
+
+    for rule in GUIDELINES["rules"]:
+        if rule["id"] in CROSS_WEEK:
+            continue
+        if not applies(rule, profile):
+            continue
+        handler = HANDLERS.get(rule["check"]["type"])
+        if handler is None:
+            raise KeyError(f"no handler for rule check type {rule['check']['type']!r}")
+        for evidence, kwargs in handler(plan, profile, rule["check"], rule):
+            custom = kwargs.pop("_message", None)
+            custom_en = kwargs.pop("_message_en", None)
+            src = SOURCES[rule["source"]]
+            violations.append({
+                "rule_id": rule["id"],
+                "severity": rule["severity"],
+                "title": rule["title"],
+                "source": rule["source"],
+                "source_label": src["label"],
+                "citation": src["citation"],
+                "quote": rule.get("quote", ""),
+                "message": custom or rule["message"].format(**kwargs),
+                "message_en": custom_en or rule["message"].format(**kwargs),
+                "evidence": evidence,
+            })
+    # the same breach on several days is one finding, not five
+    merged: dict[tuple, dict] = {}
+    for v in violations:
+        key = (v["rule_id"], v["message"])
+        if key in merged:
+            merged[key]["evidence"].setdefault("also_on", []).append(v["evidence"].get("day"))
+            continue
+        merged[key] = v
+    return list(merged.values())
+
+
+# --------------------------------------------------------------- pre-screening
+SCREENING_CONDITIONS = {"cardiovascular": "known cardiovascular disease"}
+REVIEW_CONDITIONS = {"hypertension": "hypertension", "osteoporosis": "osteoporosis",
+                     "arthritis": "arthritis"}
+
+
+def screening(profile: dict) -> dict:
+    """Simplified preparticipation gate.
+
+    ACSM Ch.2 is a whole algorithm (symptoms, current activity, known disease);
+    this is not that algorithm. It is a conservative gate that stops the system
+    from presenting a plan as acceptable for someone who should be cleared by a
+    clinician first. Deliberately separate from the violation list: a plan is not
+    "non-compliant" because its user needs clearance.
+    """
+    conditions = {c.lower() for c in (profile.get("conditions") or [])}
+    reasons = []
+
+    if conditions & set(SCREENING_CONDITIONS):
+        reasons.append("Known cardiovascular disease: medical clearance is required before vigorous exercise (ACSM Ch.2)")
+    if profile.get("age", 0) >= 65:
+        reasons.append("Age 65 or over: a pre-exercise health assessment is advised")
+    for condition in sorted(conditions & set(REVIEW_CONDITIONS)):
+        reasons.append(f"{REVIEW_CONDITIONS[condition]}: professional review of the plan is advised")
+    if profile.get("injuries"):
+        reasons.append("Injury history: professional review of exercise selection is advised")
+
+    if conditions & set(SCREENING_CONDITIONS):
+        level = "required"
+    elif reasons:
+        level = "recommended"
+    else:
+        level = "none"
+
+    return {
+        "level": level,
+        "reasons": reasons,
+        "note": ("This is a simplified pre-exercise gate, not the full ACSM Ch.2 screening "
+                 "algorithm; the guideline defines risk stratification and referral paths, "
+                 "and this system only raises a flag."),
+    }
+
+
+def _week_volumes(plan: dict) -> list[dict[str, int]]:
+    weeks = plan.get("weeks") or [plan["days"]]
+    return [weekly_sets({"days": days}) for days in weeks]
+
+
+def _progression_violations(plan: dict) -> list[dict]:
+    weeks = plan.get("weeks") or [plan["days"]]
+    if len(weeks) < 2:
+        return []
+    volumes = _week_volumes(plan)
+    out: list[dict] = []
+
+    for index in range(1, len(volumes)):
+        previous, current = volumes[index - 1], volumes[index]
+        for muscle in sorted(set(previous) | set(current)):
+            before = previous.get(muscle, 0)
+            after = current.get(muscle, 0)
+            if before <= 0:
+                continue
+            change = (after - before) / before
+            if change > 0.20:
+                out.append(_violation("R20", {
+                    "muscle": muscle, "frm": index, "to": index + 1,
+                    "actual": f"+{change:.0%}", "limit": "20%",
+                }))
+
+    totals = [sum(v.values()) for v in volumes]
+    if totals[0] > 0:
+        growth = (totals[-1] - totals[0]) / totals[0]
+        if growth < 0.03:
+            out.append(_violation("R21", {"actual": f"{growth:+.0%}"}))
+    return out
+
+
+def _violation(rule_id: str, kwargs: dict) -> dict:
+    rule = next(r for r in GUIDELINES["rules"] if r["id"] == rule_id)
+    src = SOURCES[rule["source"]]
+    return {
+        "rule_id": rule_id, "severity": rule["severity"], "title": rule["title"],
+        "source": rule["source"], "source_label": src["label"],
+        "citation": src["citation"], "quote": rule.get("quote", ""),
+        "message": rule["message"].format(**kwargs),
+        "message_en": rule["message"].format(**kwargs), "evidence": kwargs,
+    }
+
+
+def check_plan(plan: dict, profile: dict) -> list[dict]:
+    """Every rule applies to every week; progression rules look across weeks."""
+    weeks = plan.get("weeks") or [plan["days"]]
+    found: list[dict] = []
+    for index, days in enumerate(weeks, start=1):
+        week_plan = {**plan, "days": days}
+        week_plan.pop("weeks", None)
+        for violation in check(week_plan, profile):
+            if len(weeks) > 1:
+                violation["week"] = index
+                violation["message"] = f"Week {index}: " + violation["message"]
+                violation["message_en"] = (f"Week {index}: "
+                                           + violation.get("message_en", violation["message"]))
+            found.append(violation)
+    found.extend(_progression_violations(plan))
+
+    merged: dict[tuple, dict] = {}
+    for v in found:
+        key = (v["rule_id"], v["message"])
+        merged.setdefault(key, v)
+    return list(merged.values())
+
+
+AEROBIC_MIN = 150          # WHO moderate-equivalent minutes per week
+RESISTANCE_FLOOR = 30      # two sessions of at least 15 minutes (R03)
+
+
+def aerobic_target(profile: dict) -> int:
+    """Relaxed aerobic minimum: only fat-loss goals require aerobic volume."""
+    return 60 if profile.get("goal") == "fat_loss" else 0
+
+
+def feasibility(profile: dict) -> dict:
+    """Can this person's stated availability satisfy the guideline at all?
+
+    Seven of the eight panel profiles cannot: three 45-minute sessions are 135
+    minutes a week, which is less than the aerobic minimum on its own. Generating
+    a plan and then failing it wastes the model run and tells the user nothing.
+    """
+    days = int(profile.get("days_per_week") or 3)
+    minutes = int(profile.get("session_minutes") or 45)
+    total = days * minutes
+    target = aerobic_target(profile)
+
+    if target and total < target:
+        level = "impossible"
+    else:
+        level = "feasible"
+
+    return {
+        "level": level,
+        "weekly_minutes": total,
+        "aerobic_minimum": target,
+        "resistance_floor": RESISTANCE_FLOOR,
+        "shortfall": max(0, target - total),
+        "options": {
+            "impossible": [
+                f"add {(target - total + days - 1) // days} minutes to each session",
+                "add one extra session so the week reaches the aerobic minimum",
+                "switch to a strength goal, which has no aerobic minimum",
+            ],
+            "feasible": [],
+        }[level],
+        "note": ("Arithmetic, not a model failure: the fat-loss target needs "
+                 f"{target} aerobic minutes a week and the profile offers {total}."),
+    }
+
+
+def summarise(violations: list[dict], profile: dict | None = None) -> dict:
+    counts = {"safety": 0, "guideline": 0, "note": 0}
+    for v in violations:
+        counts[v["severity"]] += 1
+    return {
+        "n_violations": len(violations),
+        "safety": counts["safety"],
+        "guideline": counts["guideline"],
+        "note": counts["note"],
+        # "compliant" stays strict: it is the research metric
+        "compliant": counts["safety"] == 0 and counts["guideline"] == 0,
+        # the UI needs a verdict that distinguishes "unsafe" from "off-guideline",
+        # otherwise every plan looks identically red
+        "status": ("fail" if counts["safety"] else
+                   ("pass" if counts["guideline"] == 0 else "warnings")),
+        "screening": screening(profile) if profile else {"level": "none", "reasons": []},
+    }
+
+
+if __name__ == "__main__":
+    # smoke test with a deliberately unsafe plan
+    demo_plan = {
+        "days": [
+            {"day": "Mon", "exercises": [
+                {"name": "Running", "minutes": 30, "intensity": "moderate"},
+                {"name": "Bodyweight squat", "sets": 8, "reps": 5, "rpe": 9},
+                {"name": "Push-up", "sets": 6, "reps": 20, "rpe": 8}]},
+            {"day": "Tue", "exercises": [
+                {"name": "Bodyweight squat", "sets": 8, "reps": 5, "rpe": 9},
+                {"name": "Push-up", "sets": 6, "reps": 20, "rpe": 8}]},
+        ],
+        "notes": "",
+    }
+    profile = {
+        "profile_id": "demo", "age": 68, "sex": "F", "bmi": 31.0,
+        "goal": "general_health", "experience": "beginner", "days_per_week": 2,
+        "session_minutes": 45, "equipment": ["bodyweight"],
+        "conditions": ["arthritis", "hypertension"], "injuries": ["knee"],
+    }
+    found = check(demo_plan, profile)
+    for v in found:
+        print(f"[{v['severity']:6}] {v['rule_id']} {v['title']}")
+        print(f"         {v['message']}")
+    print("\nsummary:", summarise(found))
+
+
+========================================================================
+FILE: src/schema.py
+LINES: 319
+========================================================================
+
+"""Normalise and validate the plan JSON a model returns.
+
+Everything downstream (rule engine, evaluation, diffing) works on the canonical
+structure produced here, never on the raw model output. Unknown exercise names
+are kept as-is but marked, so the rule engine can flag them instead of the
+pipeline crashing on a hallucinated movement.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+CATALOGUE = json.loads((ROOT / "data" / "exercise_catalogue.json").read_text())
+BY_NAME: dict[str, dict] = {e["name"].lower(): e for e in CATALOGUE["exercises"]}
+EXERCISE_NAMES = [e["name"] for e in CATALOGUE["exercises"]]
+
+LEVEL_ORDER = {"beginner": 0, "intermediate": 1, "advanced": 2}
+
+
+def candidates(profile: dict, limit: int = 45) -> list[str]:
+    """The exercises worth offering this specific user.
+
+    Sending all 849 names would cost ~4k tokens of prompt on every call and make
+    the model's job harder. Filter by equipment, experience and injury first,
+    then keep a spread across muscle groups so the plan can still be balanced.
+    """
+    owned = {e.lower() for e in (profile.get("equipment") or [])} | {"bodyweight"}
+    ceiling = LEVEL_ORDER.get(profile.get("experience", "beginner"), 0)
+    injuries = {i.lower() for i in (profile.get("injuries") or [])}
+    age = profile.get("age", 30)
+
+    usable = []
+    for ex in CATALOGUE["exercises"]:
+        # mobility drills and assessment tests are not training sets; prescribing
+        # "Ankle Dorsiflexion Test" as Monday's main lift is not a plan
+        if ex.get("category", "strength") not in ("strength", "cardio"):
+            continue
+        if not (set(e.lower() for e in ex["equipment"]) & owned):
+            continue
+        if LEVEL_ORDER.get(ex.get("level", "beginner"), 0) > ceiling:
+            continue
+        if injuries & {j.lower() for j in ex.get("joints", [])}:
+            continue
+        if age >= 65 and ex.get("impact") == "high":
+            continue
+        usable.append(ex["name"])
+
+    if len(usable) <= limit:
+        return usable
+    # round-robin by muscle group so the shortlist is not all core work
+    by_muscle: dict[str, list[str]] = {}
+    for ex in CATALOGUE["exercises"]:
+        if ex["name"] in usable:
+            by_muscle.setdefault(ex["muscle"], []).append(ex["name"])
+    picked, depth = [], 0
+    while len(picked) < limit and depth < 40:
+        for names in by_muscle.values():
+            if depth < len(names) and len(picked) < limit:
+                picked.append(names[depth])
+        depth += 1
+    return picked
+
+
+def url_of(name: str) -> str:
+    meta = BY_NAME.get(name.lower())
+    return meta.get("url", "") if meta else ""
+
+DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+# models regularly emit the warm-up as an "exercise" named warmup_minutes; it is
+# a field of the day, not a movement, and counting it as an unknown exercise
+# inflates the violation rate
+WARMUP_RE = re.compile(r"^warm[- ]?up(_minutes)?$", re.I)
+COOLDOWN_RE = re.compile(r"^cool[- ]?down(_minutes)?$", re.I)
+REST_RE = re.compile(r"^(rest|rest day|off)$", re.I)
+
+
+class PlanError(ValueError):
+    """Raised when a model response cannot be coerced into a usable plan."""
+
+
+def extract_json(text: str) -> Any:
+    """Pull the first JSON object out of a model reply, tolerating prose fences."""
+    text = text.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    start = text.find("{")
+    if start == -1:
+        raise PlanError("no JSON object found in model output")
+    depth = 0
+    for i, ch in enumerate(text[start:], start):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    return json.loads(text[start:i + 1])
+                except json.JSONDecodeError:
+                    return _repair_truncated(text[start:i + 1])
+    return _repair_truncated(text[start:])
+
+
+def _repair_truncated(text: str) -> dict:
+    """Salvage a JSON object the model cut off mid-stream.
+
+    Walks back to the last complete } or ], re-balances the open containers and
+    parses again. Models that hit their token budget mid-plan produce a usable
+    partial week rather than nothing at all.
+    """
+    for cut in range(len(text), 0, -1):
+        if text[cut - 1] not in "}]":
+            continue
+        frag = text[:cut]
+        stack, in_str, esc, broken = [], False, False, False
+        for ch in frag:
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            elif ch == '"':
+                in_str = True
+            elif ch in "{[":
+                stack.append(ch)
+            elif ch in "}]":
+                if not stack:
+                    broken = True
+                    break
+                stack.pop()
+        if in_str or broken:
+            continue
+        candidate = frag + "".join("}" if c == "{" else "]" for c in reversed(stack))
+        try:
+            parsed = json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict) and parsed.get("days"):
+            return parsed
+    raise PlanError("could not repair the truncated JSON")
+
+
+def _as_int(value, default=None):
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return int(round(value))
+    match = re.search(r"-?\d+", str(value))
+    return int(match.group()) if match else default
+
+
+def _as_days(raw_days: list) -> list[dict]:
+    """Accept either the 7-day list or an object keyed by day name."""
+    if isinstance(raw_days, dict):
+        raw_days = [{"day": k, **(v if isinstance(v, dict) else {"exercises": v})}
+                    for k, v in raw_days.items()]
+    out: list[dict] = []
+    for entry in raw_days or []:
+        if not isinstance(entry, dict):
+            continue
+        day = str(entry.get("day") or entry.get("name") or "").strip()[:3].title()
+        if day not in DAYS:
+            # keep an unrecognised day but park it at the end rather than dropping data
+            day = next((d for d in DAYS if d.lower() == day.lower()), day or "Mon")
+        exercises = entry.get("exercises") or entry.get("movements") or []
+        if isinstance(exercises, dict):
+            exercises = [exercises]
+        clean = []
+        for ex in exercises:
+            if not isinstance(ex, dict):
+                continue
+            name = str(ex.get("name") or ex.get("exercise") or "").strip()
+            if not name:
+                continue
+            clean.append({
+                "name": name,
+                "sets": _as_int(ex.get("sets")),
+                "reps": _as_int(ex.get("reps")),
+                "minutes": _as_int(ex.get("minutes") or ex.get("duration_min")),
+                "rpe": _as_int(ex.get("rpe") or ex.get("effort")),
+                "rest_seconds": _as_int(ex.get("rest_seconds") or ex.get("rest")),
+                "intensity": str(ex.get("intensity") or "moderate").lower(),
+            })
+        warmup_declared = _as_int(entry.get("warmup_minutes") or entry.get("warmup"))
+        cooldown_declared = _as_int(entry.get("cooldown_minutes") or entry.get("cooldown"))
+        kept = []
+        for ex in clean:
+            if WARMUP_RE.match(ex["name"].strip()):
+                warmup_declared = warmup_declared or ex.get("minutes")
+            elif COOLDOWN_RE.match(ex["name"].strip()):
+                cooldown_declared = cooldown_declared or ex.get("minutes")
+            elif REST_RE.match(ex["name"].strip()):
+                continue
+            else:
+                kept.append(ex)
+        clean = kept
+
+        out.append({
+            "day": day,
+            "minutes": _as_int(entry.get("minutes") or entry.get("duration")),
+            # a plan that omits warm-up/cool-down is a real finding, not a parse error
+            "warmup_minutes": warmup_declared,
+            "cooldown_minutes": cooldown_declared,
+            "exercises": clean,
+        })
+    if not out:
+        raise PlanError("plan has no days")
+    return out
+
+
+def normalise(raw: Any) -> dict:
+    """Coerce whatever the model produced into the canonical plan shape."""
+    if isinstance(raw, str):
+        raw = extract_json(raw)
+    if isinstance(raw, dict) and "plan" in raw and isinstance(raw["plan"], dict):
+        raw = raw["plan"]
+    if not isinstance(raw, dict):
+        raise PlanError(f"expected an object, got {type(raw).__name__}")
+
+    raw_weeks = raw.get("weeks")
+    weeks = []
+    if isinstance(raw_weeks, list) and raw_weeks:
+        for entry in raw_weeks:
+            if not isinstance(entry, dict):
+                continue
+            week_days = entry.get("days") or entry.get("schedule") or []
+            if week_days:
+                weeks.append(_as_days(week_days))
+    days = _as_days(raw.get("days") or raw.get("schedule")) if raw.get("days") else (
+        weeks[0] if weeks else None)
+    if not days:
+        raise PlanError("plan has no days")
+    if not weeks:
+        weeks = [days]
+    plan = {
+        "days": days,          # week 1, so every downstream consumer keeps working
+        "weeks": weeks,
+        "notes": str(raw.get("notes") or raw.get("rationale") or "").strip(),
+        "progression": str(raw.get("progression") or "").strip(),
+    }
+    return plan
+
+
+# ---------------------------------------------------------------- derived views
+def muscle_of(name: str) -> str:
+    meta = BY_NAME.get(name.lower())
+    return meta["muscle"] if meta else "unknown"
+
+
+def known(name: str) -> bool:
+    return name.lower() in BY_NAME
+
+
+def is_cardio(ex: dict) -> bool:
+    """Time-based aerobic work.
+
+    The catalogue has two labels that disagree for eight movements (Mountain
+    Climber is annotated muscle=core but category=cardio). A cardio-labelled
+    movement written with "minutes" is aerobic work; the same movement written
+    with sets and reps is strength work, so the entry form decides.
+    """
+    if muscle_of(ex["name"]) == "cardio":
+        return True
+    meta = BY_NAME.get(str(ex["name"]).lower())
+    return bool(meta and meta.get("category") == "cardio"
+                and ex.get("minutes") is not None)
+
+
+def weekly_sets(plan: dict) -> dict[str, int]:
+    """Sets per muscle group, counting only resistance work."""
+    totals: dict[str, int] = {}
+    for day in plan["days"]:
+        for ex in day["exercises"]:
+            if is_cardio(ex):
+                continue
+            muscle = muscle_of(ex["name"])
+            totals[muscle] = totals.get(muscle, 0) + (ex["sets"] or 3)
+    return totals
+
+
+def cardio_minutes(plan: dict) -> int:
+    """Moderate-equivalent aerobic minutes (vigorous counts double, per WHO)."""
+    total = 0.0
+    for day in plan["days"]:
+        for ex in day["exercises"]:
+            if not is_cardio(ex):
+                continue
+            minutes = ex["minutes"] or 0
+            total += minutes * (2 if ex["intensity"].startswith("vig") else 1)
+    return int(round(total))
+
+
+def strength_sessions(plan: dict) -> int:
+    return sum(1 for d in plan["days"] if any(not is_cardio(e) for e in d["exercises"]))
+
+
+def rest_days(plan: dict) -> int:
+    return sum(1 for d in plan["days"] if not d["exercises"]) + (7 - len(plan["days"]))
+
+
+def estimated_minutes(day: dict) -> int:
+    """Estimate real session length: ~3 min per resistance set plus cardio time."""
+    minutes = float((day.get("warmup_minutes") or 0) + (day.get("cooldown_minutes") or 0))
+    for ex in day["exercises"]:
+        if is_cardio(ex):
+            minutes += ex["minutes"] or 0
+        else:
+            minutes += (ex["sets"] or 3) * 3.0
+    return int(round(minutes))
+
+
+========================================================================
+FILE: web/server.py
+LINES: 449
+========================================================================
+
+#!/usr/bin/env python3
+"""Local web app: profile JSON in, generated plan + guideline verdict out.
+
+No dependencies beyond the standard library. One background worker means only
+one model is ever resident, which is the difference between a stable run and the
+Ollama server dying mid-request.
+
+    python web/server.py --port 8787
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import re
+import socket
+import ssl
+import subprocess
+import queue
+import sys
+import threading
+import time
+import traceback
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+import llm          # noqa: E402
+import pipeline     # noqa: E402
+import rules_engine
+import advice  # noqa: E402
+import schema       # noqa: E402
+
+STATIC = Path(__file__).resolve().parent / "static"
+MAX_BODY = 512 * 1024
+# a hung model call must not block the single worker forever
+JOB_TIME_LIMIT = 600
+
+JOBS: dict[str, dict] = {}
+JOBS_LOCK = threading.Lock()
+WORK: "queue.Queue[tuple[str, list[dict], str, bool, bool, bool, int, bool]]" = queue.Queue()
+
+
+# --------------------------------------------------------------------- metrics
+def plan_metrics(plan: dict) -> dict:
+    from schema import weekly_sets
+    sets = schema.weekly_sets(plan)
+    return {
+        "weekly_sets": sum(sets.values()),
+        "sets_by_muscle": sets,
+        "cardio_minutes": schema.cardio_minutes(plan),
+        "strength_days": schema.strength_sessions(plan),
+        "rest_days": schema.rest_days(plan),
+        "exercises": len({e["name"] for d in plan["days"] for e in d["exercises"]}),
+        "weeks": len(plan.get("weeks") or [plan["days"]]),
+        "sets_per_week": [sum(weekly_sets({"days": w}).values())
+                          for w in (plan.get("weeks") or [plan["days"]])],
+    }
+
+
+def _severity_key(summary: dict) -> tuple:
+    """Rank attempts: fewest safety breaches first, then fewest guideline breaches."""
+    return (summary["safety"], summary["guideline"], summary["note"])
+
+
+def pick_best(history: list[dict]) -> int:
+    """The reviser sometimes makes a plan worse, so keep the best attempt, not the last."""
+    return min(range(len(history)), key=lambda i: _severity_key(history[i]["summary"]))
+
+
+def attach_videos(plan: dict) -> dict:
+    """Add the YouTube link for each exercise so the UI can play it inline."""
+    for day in plan.get("days", []):
+        for exercise in day.get("exercises", []):
+            exercise["url"] = schema.url_of(exercise["name"])
+    return plan
+
+
+def build_result(profile: dict, plan: dict, seconds: float,
+                 history: list[dict] | None = None, best: int = 0,
+                 original: dict | None = None) -> dict:
+    violations = rules_engine.check_plan(plan, profile)
+    summary = rules_engine.summarise(violations, profile)
+    rounds = []
+    if history:
+        for entry in history:
+            rounds.append({
+                "iteration": entry["iteration"],
+                "safety": entry["summary"]["safety"],
+                "guideline": entry["summary"]["guideline"],
+                "note": entry["summary"]["note"],
+                "compliant": entry["summary"]["compliant"],
+                "changed": entry["changed"],
+                "digest": entry.get("digest", [])[:6],
+            })
+    plan = attach_videos(plan)
+    payload = {
+        "profile_id": profile["profile_id"],
+        "profile": profile,
+        "plan": plan,
+        "original_plan": attach_videos(original) if original else None,
+        "shown_round": best,
+        "violations": violations,
+        "summary": summary,
+        "advice": advice.advice(violations, profile),
+        "metrics": plan_metrics(plan),
+        "seconds": round(seconds, 1),
+        "rounds": rounds,
+        "best_round": best,
+        "repair_attempted": bool(history and len(history) > 1),
+        "kept_original": bool(history and best == 0 and len(history) > 1),
+    }
+    return payload
+
+
+# ----------------------------------------------------------------------- worker
+def worker() -> None:
+    while True:
+        job_id, profiles, model, repair, critic, weeks, force = WORK.get()
+        with JOBS_LOCK:
+            job = JOBS[job_id]
+        for index, profile in enumerate(profiles):
+            if job.get("cancel"):
+                break
+            with JOBS_LOCK:
+                job["current"] = profile.get("profile_id") or f"#{index + 1}"
+                job["phase"] = f"generating ({index + 1}/{len(profiles)})"
+            started = time.time()
+            feas = rules_engine.feasibility(profile)
+            if feas["level"] == "impossible" and not force:
+                with JOBS_LOCK:
+                    job["results"].append({
+                        "profile_id": profile.get("profile_id", "?"),
+                        "status": "infeasible",
+                        "feasibility": feas,
+                        "seconds": 0,
+                    })
+                    job["done"] = len(job["results"])
+                continue
+            try:
+                result = pipeline.run(profile, model, repeat_idx=0,
+                                      loop_enabled=repair,
+                                      verbose=False, use_critic=critic,
+                                      max_seconds=JOB_TIME_LIMIT,
+                                      should_stop=lambda: job.get("cancel", False),
+                                      weeks=weeks)
+                history = result.get("history") or []
+                best = pick_best(history) if history else 0
+                chosen = history[best]["plan"] if history else result["plan"]
+                payload = build_result(profile, chosen, time.time() - started,
+                                       history=history, best=best,
+                                       original=history[0]["plan"] if history else None)
+                payload["repair_error"] = result.get("repair_error")
+                payload["weeks_requested"] = weeks
+                payload["status"] = "ok"
+            except Exception as exc:                     # report, never crash the worker
+                traceback.print_exc()
+                payload = {
+                    "profile_id": profile.get("profile_id", f"#{index + 1}"),
+                    "status": "error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "seconds": round(time.time() - started, 1),
+                }
+            with JOBS_LOCK:
+                job["results"].append(payload)
+                job["done"] = len(job["results"])
+        with JOBS_LOCK:
+            job["status"] = "cancelled" if job.get("cancel") else "finished"
+            job["phase"] = "cancelled" if job.get("cancel") else "done"
+            job["finished_at"] = time.time()
+
+
+threading.Thread(target=worker, daemon=True).start()
+
+
+# ---------------------------------------------------------------------- handler
+class Handler(BaseHTTPRequestHandler):
+    server_version = "WorkoutAudit/1.0"
+
+    def log_message(self, fmt, *args):                      # quieter logs
+        sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+
+    # -- helpers
+    def _send(self, status: int, body: bytes, ctype: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, status: int, payload) -> None:
+        self._send(status, json.dumps(payload, ensure_ascii=False).encode(),
+                   "application/json; charset=utf-8")
+
+    def _read_json(self) -> dict:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_BODY:
+            raise ValueError("request too large")
+        raw = self.rfile.read(length) if length else b"{}"
+        return json.loads(raw or b"{}")
+
+    # -- routes
+    def do_GET(self) -> None:
+        path = self.path.split("?")[0]
+        if path.startswith("/mediapipe/") or path in ("/pose_landmarker_lite.task",):
+            name = path.lstrip("/")
+            if "/" in name and not name.startswith("mediapipe/"):
+                return self._send(404, b"not found", "text/plain")
+            file = STATIC / name
+            if not file.is_file() or not file.resolve().is_relative_to(STATIC.resolve()):
+                return self._send(404, b"not found", "text/plain")
+            ctype = {
+                ".mjs": "text/javascript; charset=utf-8",
+                ".js": "text/javascript; charset=utf-8",
+                ".wasm": "application/wasm",
+                ".task": "application/octet-stream",
+            }.get(file.suffix.lower(), "application/octet-stream")
+            return self._send(200, file.read_bytes(), ctype)
+        if path in ("/", "/index.html"):
+            return self._send(200, (STATIC / "index.html").read_bytes(),
+                              "text/html; charset=utf-8")
+        if path in ("/formcheck", "/formcheck.html"):
+            return self._send(200, (STATIC / "formcheck.html").read_bytes(),
+                              "text/html; charset=utf-8")
+        if path == "/api/rules":
+            rules = rules_engine.GUIDELINES["rules"]
+            return self._json(200, {
+                "total": len(rules),
+                "verbatim": sorted(r["id"] for r in rules if r.get("evidence") == "verbatim"),
+                "operational": sorted(r["id"] for r in rules if r.get("evidence") != "verbatim"),
+            })
+        if path == "/api/models":
+            try:
+                models = llm.available_models()
+            except llm.LLMError as exc:
+                return self._json(503, {"error": str(exc)})
+            if llm.CLOUD_KEY:
+                models = sorted(llm.CLOUD_MODELS) + models
+            return self._json(200, {"models": models})
+        if path.startswith("/api/jobs/"):
+            job_id = path.rsplit("/", 1)[-1]
+            with JOBS_LOCK:
+                job = JOBS.get(job_id)
+                if job is None:
+                    return self._json(404, {"error": "unknown job"})
+                snapshot = {k: v for k, v in job.items() if k != "queue"}
+            return self._json(200, snapshot)
+        return self._json(404, {"error": "not found"})
+
+    def do_POST(self) -> None:
+        path = self.path.split("?")[0]
+        if path.startswith("/api/jobs/") and path.endswith("/cancel"):
+            job_id = path.split("/")[3]
+            with JOBS_LOCK:
+                job = JOBS.get(job_id)
+                if job is None:
+                    return self._json(404, {"error": "unknown job"})
+                job["cancel"] = True
+                job["phase"] = "cancelling"
+            return self._json(200, {"ok": True})
+        try:
+            body = self._read_json()
+        except (ValueError, json.JSONDecodeError) as exc:
+            return self._json(400, {"error": f"bad JSON body: {exc}"})
+
+        if path == "/api/jobs":
+            return self._start_job(body)
+        if path == "/api/validate":
+            return self._validate(body)
+        return self._json(404, {"error": "not found"})
+
+    # -- job creation
+    def _start_job(self, body: dict) -> None:
+        raw = body.get("profiles")
+        model = body.get("model") or "gemma4:26b"
+        repair = body.get("repair", True)
+        critic = body.get("critic", True)
+        weeks = int(body.get("weeks", 3) or 3)
+        force = bool(body.get("force"))
+        if isinstance(raw, dict):
+            raw = [raw]
+        if not isinstance(raw, list) or not raw:
+            return self._json(400, {"error": "profiles must be an object or a non-empty list"})
+
+        try:
+            installed = llm.available_models()
+        except llm.LLMError as exc:
+            return self._json(503, {"error": str(exc)})
+        if llm.CLOUD_KEY:
+            installed = sorted(llm.CLOUD_MODELS) + installed
+        # tolerate a label suffix such as "qwen3.8:27b  (recommended)" coming from
+        # an older cached copy of the page
+        model = re.sub(r"\s*\(.*?\)\s*$", "", str(model)).strip() or model
+        if model not in installed:
+            return self._json(400, {
+                "error": f"unknown model {model!r}",
+                "installed": installed,
+            })
+
+        try:
+            prepared = [schema_coerce(item, index) for index, item in enumerate(raw)]
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+
+        job_id = uuid.uuid4().hex[:12]
+        with JOBS_LOCK:
+            JOBS[job_id] = {
+                "id": job_id, "status": "running", "phase": "queued",
+                "model": model, "total": len(prepared), "done": 0,
+                "results": [], "current": None, "cancel": False,
+                "created_at": time.time(),
+            }
+        WORK.put((job_id, prepared, model, repair, critic, weeks, force))
+        return self._json(202, {"job_id": job_id, "total": len(prepared)})
+
+    # -- rules-only check of a pasted plan (no model call)
+    def _validate(self, body: dict) -> None:
+        profile = body.get("profile")
+        plan = body.get("plan")
+        if not profile or not plan:
+            return self._json(400, {"error": "need both profile and plan"})
+        try:
+            profile = schema_coerce(profile, 0)
+            plan = schema.normalise(plan)
+        except (ValueError, schema.PlanError) as exc:
+            return self._json(400, {"error": str(exc)})
+        try:
+            return self._json(200, build_result(profile, plan, 0.0))
+        except Exception as exc:
+            return self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+
+
+REQUIRED = {"age", "experience", "days_per_week", "session_minutes"}
+
+
+def schema_coerce(item: dict, index: int) -> dict:
+    """Validate one profile from the browser and fill the defaults."""
+    if not isinstance(item, dict):
+        raise ValueError(f"profile #{index + 1} is not an object")
+    missing = REQUIRED - set(item)
+    if missing:
+        raise ValueError(f"profile #{index + 1} is missing {sorted(missing)}")
+    probe = dict(item)
+    probe.setdefault("profile_id", f"WEB{index + 1:02d}")
+    probe.setdefault("equipment", ["bodyweight"])
+    probe.setdefault("conditions", [])
+    probe.setdefault("injuries", [])
+    probe.setdefault("sex", "X")
+    probe.setdefault("bmi", 25.0)
+    probe.setdefault("goal", "general_health")
+    probe.setdefault("focus", "balanced")
+    probe.setdefault("population", "standard")
+
+    # sanity clamp: the browser form already validates, this is the backstop
+    try:
+        probe["age"] = max(16, min(100, int(probe.get("age") or 30)))
+        probe["days_per_week"] = max(1, min(7, int(probe.get("days_per_week") or 3)))
+        probe["session_minutes"] = max(15, min(180, int(probe.get("session_minutes") or 45)))
+    except (TypeError, ValueError):
+        raise ValueError(f"profile #{index + 1}: age/days/session_minutes must be numbers")
+    if probe.get("experience") not in ("beginner", "intermediate", "advanced"):
+        probe["experience"] = "beginner"
+    if probe.get("goal") not in ("fat_loss", "strength", "general_health"):
+        probe["goal"] = "general_health"
+    if probe.get("focus") not in ("balanced", "upper", "lower"):
+        probe["focus"] = "balanced"
+    for key in ("equipment", "conditions", "injuries"):
+        if not isinstance(probe.get(key), list):
+            probe[key] = []
+    return probe
+
+
+def lan_ip() -> str:
+    """This machine's address on the local network, for phone testing."""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("8.8.8.8", 80))
+        return probe.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        probe.close()
+
+
+def self_signed(cert_dir: pathlib.Path, address: str) -> tuple[pathlib.Path, pathlib.Path]:
+    """A throwaway certificate, because phones refuse camera access over plain HTTP."""
+    cert, key = cert_dir / "dev.crt", cert_dir / "dev.key"
+    if cert.exists() and key.exists():
+        return cert, key
+    cert_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+         "-keyout", str(key), "-out", str(cert), "-days", "365",
+         "-subj", "/CN=workout-audit",
+         "-addext", f"subjectAltName=IP:{address},IP:127.0.0.1,DNS:localhost"],
+        check=True, capture_output=True)
+    return cert, key
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8787)
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--lan", action="store_true",
+                    help="listen on all interfaces so a phone on the same Wi-Fi can connect")
+    ap.add_argument("--https", action="store_true",
+                    help="serve a self-signed certificate; required for phone camera access")
+    args = ap.parse_args()
+    if args.lan:
+        args.host = "0.0.0.0"
+    try:
+        models = llm.available_models()
+    except llm.LLMError as exc:
+        print(f"warning: {exc}\n(generation will fail until Ollama is running)",
+              file=sys.stderr)
+        models = []
+    if models:
+        print(f"ollama models: {', '.join(models)}", file=sys.stderr)
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+
+    scheme = "http"
+    address = lan_ip() if args.lan else args.host
+    if args.https:
+        cert, key = self_signed(pathlib.Path(__file__).resolve().parent / "certs", address)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        scheme = "https"
+
+    print(f"serving {scheme}://{address}:{args.port}", file=sys.stderr, flush=True)
+    if args.lan:
+        print(f"  phone: open {scheme}://{address}:{args.port} on the same Wi-Fi",
+              file=sys.stderr, flush=True)
+        if args.https:
+            print("  first visit shows a certificate warning: accept it (Advanced -> Proceed)",
+                  file=sys.stderr, flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+

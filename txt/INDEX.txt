@@ -1,0 +1,14 @@
+
+
+TXT FILE                          LINES  PURPOSE
+------------------------------------------------------------------------------------------------
+advice.py.txt                       112  Turns findings into concrete, user-facing instructions.
+llm.py.txt                          292  Model clients: local Ollama (grammar-constrained JSON) and the DeepSeek OpenAI-compatible API.
+patch_ops.py.txt                    332  Applies the reviser's edit operations and performs the mechanical repairs that need no model.
+pipeline.py.txt                     286  The run loop: generate, audit, patch, mechanical repair, accept only strict improvements.
+prompts.py.txt                      283  Every piece of text sent to a model: generator prompt, critic prompt, reviser patch prompt, failure digest.
+rules_engine.py.txt                 592  The checker: runs the 19 rules from guidelines.json, builds findings, and summarises the verdict (safety / guideline / note).
+schema.py.txt                       319  Data model: normalises model output into a plan, loads the 849-movement catalogue, computes sets / cardio minutes / session length.
+server.py.txt                       449  HTTPS server, job queue, REST endpoints, and the seam between the engine and the browser.
+
+------------------------------------------------------------------------------------------------

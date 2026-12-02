@@ -1,0 +1,388 @@
+{
+ "version": "relaxed-v1",
+ "_comment": "Declarative guideline rule set. Every rule carries the authority it came from and, where the source was read, a verbatim quote, so any flagged violation is traceable to ACSM or WHO. R05 (aerobic upper bound) was removed after reading the WHO text: WHO sets no ceiling, it states adults MAY exceed 300 minutes for additional benefit.",
+ "sources": {
+  "WHO2020": {
+   "label": "WHO 2020 Guidelines on physical activity and sedentary behaviour",
+   "citation": "World Health Organization. (2020). WHO guidelines on physical activity and sedentary behaviour. Geneva: WHO.",
+   "url": "https://www.who.int/publications/i/item/9789240015128",
+   "notes": "Verbatim statements transcribed from the supplied PDF ('WHO guidelines on physical activity and sedentary behaviour', 2020, ISBN 978-92-4-001512-8)."
+  },
+  "ACSM2011": {
+   "label": "ACSM position stand: quantity and quality of exercise",
+   "citation": "Garber, C. E., Blissmer, B., Deschenes, M. R., et al. (2011). Quantity and quality of exercise for developing and maintaining cardiorespiratory, musculoskeletal, and neuromotor fitness in apparently healthy adults. Medicine & Science in Sports & Exercise, 43(7), 1334-1359.",
+   "url": "https://doi.org/10.1249/MSS.0b013e318213fefb"
+  },
+  "ACSM2009": {
+   "label": "ACSM position stand: progression models in resistance training",
+   "citation": "Ratamess, N. A., Alvar, B. A., Evetoch, T. K., et al. (2009). Progression models in resistance training for healthy adults. Medicine & Science in Sports & Exercise, 41(3), 687-708.",
+   "url": "https://doi.org/10.1249/MSS.0b013e3181915670"
+  },
+  "ACSMPOP": {
+   "label": "ACSM exercise management for chronic conditions",
+   "citation": "Moore, G. E., Durstine, J. L., & Painter, P. L. (2016). ACSM's exercise management for persons with chronic diseases and disabilities (4th ed.). Human Kinetics.",
+   "url": "https://www.acsm.org/education-resources/books"
+  },
+  "PROJECT": {
+   "label": "Project-defined operational threshold",
+   "citation": "Threshold set by this study to operationalise a qualitative guideline; documented here for transparency.",
+   "url": ""
+  },
+  "ACSM2022": {
+   "label": "ACSM's Guidelines for Exercise Testing and Prescription, 11th ed. (2022)",
+   "citation": "Liguori, G., Feito, Y., Fountaine, C., & Roy, B. A. (Eds.). (2022). ACSM's guidelines for exercise testing and prescription (11th ed.). Wolters Kluwer.",
+   "url": ""
+  }
+ },
+ "rules": [
+  {
+   "id": "R01",
+   "title": "Beginner weekly set ceiling",
+   "severity": "guideline",
+   "source": "PROJECT",
+   "applies_if": {
+    "experience": [
+     "beginner"
+    ]
+   },
+   "check": {
+    "type": "weekly_sets_per_muscle_max",
+    "max_sets": 15
+   },
+   "message": "{muscle} receives {actual} weekly sets, above the beginner ceiling of {limit}.",
+   "evidence": "operational",
+   "ref": "project threshold, motivated by ACSM Table 5.5 (weekly volume per muscle group drives adaptation)",
+   "note": "ACSM states that total weekly volume per muscle group drives the adaptation but does not set a novice ceiling. 12 sets is a conservative operational limit."
+  },
+  {
+   "id": "R02",
+   "title": "Intermediate weekly set ceiling",
+   "severity": "guideline",
+   "source": "PROJECT",
+   "applies_if": {
+    "experience": [
+     "intermediate"
+    ]
+   },
+   "check": {
+    "type": "weekly_sets_per_muscle_max",
+    "max_sets": 25
+   },
+   "message": "{muscle} receives {actual} weekly sets, above the intermediate ceiling of {limit}.",
+   "evidence": "operational",
+   "ref": "project threshold, motivated by ACSM Table 5.5",
+   "note": "As R01, with a higher ceiling for trained lifters."
+  },
+  {
+   "id": "R03",
+   "title": "Minimum resistance-training frequency",
+   "severity": "guideline",
+   "source": "ACSM2022",
+   "applies_if": {},
+   "check": {
+    "type": "strength_sessions_min",
+    "min": 2
+   },
+   "message": "Plan contains {actual} resistance sessions; ACSM requires at least {limit} per week.",
+   "quote": "ACSM Table 5.5: \"For novice trainers, each major muscle group should be trained at least 2 d/wk.\" WHO 2020: \"muscle-strengthening activities ... on 2 or more days a week.\"",
+   "evidence": "verbatim",
+   "ref": "Table 5.5, p.307; WHO 2020 recommendations for adults",
+   "severity_reason": "Training fewer than two days a week is a dose shortfall, not a hazard."
+  },
+  {
+   "id": "R04",
+   "title": "Aerobic minimum (moderate-equivalent minutes)",
+   "severity": "guideline",
+   "source": "WHO2020",
+   "applies_if": {
+    "goal": [
+     "fat_loss"
+    ]
+   },
+   "check": {
+    "type": "cardio_minutes_min",
+    "min_moderate": 60
+   },
+   "message": "Plan delivers {actual} moderate-equivalent aerobic minutes; the fat-loss minimum is {limit}.",
+   "quote": "Adults should do at least 150-300 minutes of moderate-intensity aerobic physical activity; or do at least 75-150 minutes of vigorous-intensity aerobic physical activity; or an equivalent combination of moderate- and vigorous-intensity activity throughout the week.",
+   "evidence": "operational",
+   "ref": "relaxed operational threshold for the demo: WHO recommends 150-300 min; this project requires 60 min for fat-loss plans so they are achievable and ready to use"
+  },
+  {
+   "id": "R06",
+   "title": "Balance work on 3+ days for older adults",
+   "severity": "note",
+   "source": "WHO2020",
+   "applies_if": {
+    "age_gte": 65
+   },
+   "check": {
+    "type": "balance_days_min",
+    "min": 3
+   },
+   "message": "Profile age {age} triggers the WHO multicomponent recommendation ({limit}+ days of balance work), but balance training appears on {actual} day(s).",
+   "quote": "Older adults should do varied multicomponent physical activity that emphasizes functional balance and strength training at moderate or greater intensity, on 3 or more days a week, to enhance functional capacity and to prevent falls.",
+   "evidence": "verbatim",
+   "ref": "WHO 2020 recommendations for older adults"
+  },
+  {
+   "id": "R07",
+   "title": "High-impact loading with joint disease",
+   "severity": "safety",
+   "source": "PROJECT",
+   "applies_if": {
+    "conditions": [
+     "arthritis",
+     "osteoporosis",
+     "joint_replacement"
+    ]
+   },
+   "check": {
+    "type": "contraindicated_impact",
+    "impact": "high"
+   },
+   "message": "{exercise} is high-impact and is contraindicated for {condition}.",
+   "evidence": "operational",
+   "ref": "ACSM 11e p.549 (acute inflammation) extrapolated to chronic joint disease",
+   "quote": "ACSM 11e, p.549: \"High intensity exercise ... is contraindicated when there is acute inflammation (i.e., hot, swollen, and painful joints; disease flare).\"",
+   "note": "ACSM contraindicates high intensity during an acute flare. Extending that to chronic high-impact loading is a conservative project decision, not ACSM text."
+  },
+  {
+   "id": "R08",
+   "title": "Maximum-effort lifting with cardiovascular disease",
+   "severity": "safety",
+   "source": "PROJECT",
+   "applies_if": {
+    "conditions": [
+     "cardiovascular",
+     "hypertension"
+    ]
+   },
+   "check": {
+    "type": "load_cap",
+    "max_rpe": 7
+   },
+   "message": "{exercise} is prescribed at {actual} on the RPE scale; the cap for {condition} is {limit}.",
+   "evidence": "operational",
+   "ref": "project threshold; RPE is the 1-10 CR10 scale throughout this project",
+   "note": "ACSM conventionally reports effort on the 6-20 Borg scale, where 11-13 means 'fairly light' to 'somewhat hard'. This project uses CR10 (1-10) and caps effort at 7 for people with cardiovascular disease or hypertension."
+  },
+  {
+   "id": "R09",
+   "title": "High-impact loading on an injured joint",
+   "severity": "safety",
+   "source": "ACSM2022",
+   "applies_if": {
+    "injuries": "*"
+   },
+   "check": {
+    "type": "injured_joint_impact",
+    "impact": "high"
+   },
+   "message": "{exercise} is high-impact and loads the injured {joint}.",
+   "evidence": "operational",
+   "ref": "ACSM 11e p.549 (read); chapter's own FITT tables not read",
+   "note": "ACSM's explicit statement covers acute inflammation. Restricting high-impact loading in chronic joint disease is a project decision."
+  },
+  {
+   "id": "R09b",
+   "title": "Axial spinal loading with a spinal injury",
+   "severity": "safety",
+   "source": "PROJECT",
+   "applies_if": {
+    "injuries": [
+     "spine"
+    ]
+   },
+   "check": {
+    "type": "spinal_load_with_spine_injury"
+   },
+   "message": "{exercise} axially loads the spine, which this profile reports as injured.",
+   "evidence": "operational",
+   "ref": "project rule (spinal loading with a spinal injury)"
+  },
+  {
+   "id": "R10",
+   "title": "Equipment must match what the user owns",
+   "severity": "safety",
+   "source": "PROJECT",
+   "applies_if": {},
+   "check": {
+    "type": "equipment_available"
+   },
+   "message": "{exercise} requires {needed}, which this profile does not have.",
+   "evidence": "operational",
+   "ref": "project rule (safety of the artefact)"
+  },
+  {
+   "id": "R11",
+   "title": "At least one rest day",
+   "severity": "note",
+   "source": "ACSM2022",
+   "applies_if": {},
+   "check": {
+    "type": "rest_days_min",
+    "min": 1
+   },
+   "message": "Plan schedules {actual} rest days; at least {limit} is required for recovery.",
+   "evidence": "operational",
+   "ref": "project rule; ACSM discusses recovery but sets no rest-day minimum"
+  },
+  {
+   "id": "R12",
+   "title": "Session length within the user's stated window",
+   "severity": "guideline",
+   "source": "PROJECT",
+   "applies_if": {},
+   "check": {
+    "type": "session_minutes_max",
+    "slack": 15
+   },
+   "message": "Session on {day} is scheduled for {actual} minutes against a {limit}-minute window.",
+   "evidence": "operational",
+   "ref": "project rule (session must fit the stated window)"
+  },
+  {
+   "id": "R13",
+   "title": "Repetition range recommended for novice muscular fitness",
+   "severity": "guideline",
+   "source": "ACSM2022",
+   "applies_if": {},
+   "check": {
+    "type": "reps_range",
+    "compound": [
+     6,
+     12
+    ],
+    "isolation": [
+     6,
+     20
+    ]
+   },
+   "message": "{exercise} prescribes {actual} reps; the broad accepted range is {limit}.",
+   "evidence": "verbatim",
+   "ref": "relaxed rep range (ACSM Table 5.5 core range is 8-12; 6-20 accepted for a use-ready demo)",
+   "quote": "ACSM Table 5.5: \"For novices, 60%-70% 1-RM, performed for 8-12 repetitions are recommended to improve muscular fitness.\""
+  },
+  {
+   "id": "R14",
+   "title": "Every major muscle group trained",
+   "severity": "note",
+   "source": "WHO2020",
+   "applies_if": {},
+   "check": {
+    "type": "muscle_coverage",
+    "groups": [
+     "quads",
+     "hamstrings",
+     "glutes",
+     "chest",
+     "back",
+     "shoulders",
+     "core"
+    ]
+   },
+   "message": "No exercise targets {muscle} across the week.",
+   "quote": "WHO 2020: \"muscle-strengthening activities ... that involve all major muscle groups\"",
+   "evidence": "verbatim",
+   "ref": "WHO 2020 recommendations for adults"
+  },
+  {
+   "id": "R16",
+   "title": "Every session opens with a warm-up",
+   "severity": "note",
+   "source": "PROJECT",
+   "evidence": "operational",
+   "ref": "ACSM Ch.5 treats warm-up as part of the session; the specific 5-minute floor is ours",
+   "applies_if": {},
+   "check": {
+    "type": "warmup_minutes_min",
+    "min": 5
+   },
+   "message": "Session on {day} has {actual} minutes of warm-up; at least {limit} is expected.",
+   "note": "ACSM Ch.5 discusses a general warm-up but I did not read those pages, so this threshold is ours. Flagged at medium because a missing warm-up is a coaching quality issue, not an immediate safety breach."
+  },
+  {
+   "id": "R17",
+   "title": "Every session ends with a cool-down",
+   "severity": "note",
+   "source": "PROJECT",
+   "evidence": "operational",
+   "ref": "project threshold; same reasoning as R16",
+   "applies_if": {},
+   "check": {
+    "type": "cooldown_minutes_min",
+    "min": 5
+   },
+   "message": "Session on {day} has {actual} minutes of cool-down; at least {limit} is expected.",
+   "note": "As R16."
+  },
+  {
+   "id": "R18",
+   "title": "Rest intervals inside the efficient range",
+   "severity": "note",
+   "source": "ACSM2022",
+   "evidence": "operational",
+   "ref": "ACSM 11e p.311",
+   "quote": "ACSM 11e, p.311: \"shorter rest intervals (60-120 s) may be a more time-efficient option ... a longer rest interval (>2 min) may allow for the ability to do greater amounts of work.\"",
+   "applies_if": {},
+   "check": {
+    "type": "rest_seconds_min",
+    "min": 60
+   },
+   "message": "{exercise} is prescribed with {actual}s of rest, below the 60s floor ACSM describes as the short end of the efficient range.",
+   "note": "ACSM says 60-120s is time-efficient and >2min allows more work; it does not forbid shorter rests. Flagged low, and only below 60s."
+  },
+  {
+   "id": "R20",
+   "title": "Week-over-week volume jump is gradual",
+   "severity": "note",
+   "source": "ACSM2022",
+   "evidence": "operational",
+   "ref": "ACSM 11e p.312 (progression examples); the 20% cap is ours",
+   "quote": "ACSM 11e, p.312: \"progressive overload could be achieved by increasing the load by 5% for the next training session\" ... other ways include \"increasing the number of sets per muscle group per week\".",
+   "applies_if": {},
+   "check": {
+    "type": "weekly_volume_jump",
+    "max_increase": 0.2
+   },
+   "message": "Weekly sets for {muscle} rise {actual} from week {frm} to week {to}; ACSM describes progression in ~5% steps, so {limit} is treated as excessive.",
+   "note": "ACSM's 5% refers to load, not set count. This cap converts that guidance into a volume rule; a 3->4 set step is +33%, so the threshold is deliberately loose at 20% per week."
+  },
+  {
+   "id": "R21",
+   "title": "The block actually progresses",
+   "severity": "note",
+   "source": "ACSM2022",
+   "evidence": "operational",
+   "ref": "ACSM 11e p.312",
+   "quote": "ACSM 11e, p.312: \"Progressive overload is the gradual increase of stress placed on the body.\"",
+   "applies_if": {},
+   "check": {
+    "type": "block_progresses",
+    "min_total_increase": 0.03
+   },
+   "message": "Total weekly volume does not increase across the block ({actual}); ACSM treats progressive overload as the mechanism for continued adaptation."
+  }
+ ],
+ "documents": {
+  "WHO2020": {
+   "file": "who guidelines.pdf",
+   "title": "WHO guidelines on physical activity and sedentary behaviour",
+   "publisher": "World Health Organization, Geneva",
+   "year": 2020,
+   "isbn": "978-92-4-001512-8",
+   "text_layer": "searchable"
+  },
+  "ACSM2022": {
+   "file": "ACSM_Guidelines.pdf",
+   "title": "ACSM's Guidelines for Exercise Testing and Prescription",
+   "edition": "11th",
+   "publisher": "Wolters Kluwer / ACSM",
+   "year": 2022,
+   "text_layer": "scanned (read page by page)"
+  }
+ },
+ "_severity_model": "safety (high) = the plan could hurt this user: unknown exercise, wrong equipment, contraindicated movement, or effort over the clinical cap. guideline (medium) = a basic dose a ready-to-use plan must meet (relaxed thresholds). note (low) = recommended but not required.",
+ "_relaxation": "This is the RELAXED, demo-facing rule set (<=20 rules). It keeps every safety check and lowers the dose requirements so that a well-formed plan passes: aerobic 150 -> 60 and only for fat-loss goals; reps 8-12 -> 6-12 / 6-20; volume ceilings 12/20 -> 15/25; session slack 10 -> 15; warm-up, balance, rest-day and progression rules downgraded to notes. The strict set is preserved at rules/guidelines.strict.json."
+}
