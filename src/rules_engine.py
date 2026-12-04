@@ -513,9 +513,11 @@ def aerobic_target(profile: dict) -> int:
 def feasibility(profile: dict) -> dict:
     """Can this person's stated availability satisfy the guideline at all?
 
-    Seven of the eight panel profiles cannot: three 45-minute sessions are 135
-    minutes a week, which is less than the aerobic minimum on its own. Generating
-    a plan and then failing it wastes the model run and tells the user nothing.
+    Only fat-loss goals carry an aerobic minimum, and it is 60 minutes a week.
+    A client offering two 25-minute sessions has 50 minutes, so no plan for that
+    profile can ever pass R04. Generating one anyway wastes the model call and
+    tells the user nothing, so the request is stopped here and answered with the
+    arithmetic and three concrete options.
     """
     days = int(profile.get("days_per_week") or 3)
     minutes = int(profile.get("session_minutes") or 45)
